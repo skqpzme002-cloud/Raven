@@ -340,6 +340,53 @@ async def test_an_abort_whose_group_check_fails_still_releases_the_connection() 
     assert (endpoint.ended, endpoint.released, held.closed) == (1, 1, True)
 
 
+async def test_a_silent_prompt_is_probed_and_aborted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A prompt whose agent goes silent-but-alive fails its probe and is aborted,
+    so the awaiting request ends with an error instead of hanging forever."""
+    endpoint = _AbortableEndpoint()
+    client = acp_client.AcpClient(name="silent", endpoint=endpoint)
+    client._request_methods[1] = "session/prompt"
+    client._pending[1] = asyncio.get_running_loop().create_future()
+
+    monkeypatch.setattr(acp_client, "_PROMPT_STALL_SILENCE_S", 0.0)
+    monkeypatch.setattr(acp_client, "_PROMPT_STALL_POLL_S", 0.0)
+    monkeypatch.setattr(acp_client, "_PROMPT_STALL_PROBE_S", 0.01)
+
+    async def dead_probe(timeout: float) -> bool:
+        return False
+
+    monkeypatch.setattr(client, "probe", dead_probe)
+
+    await asyncio.wait_for(client._watch_prompt_stalls(), timeout=2)
+
+    assert endpoint.ended == 1
+    assert client.closed
+    assert client._pending == {}
+
+
+async def test_a_progressing_prompt_is_never_aborted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Frames arriving keep ``idle_seconds`` low, so the watchdog leaves a healthy
+    prompt alone even when its wall clock is long."""
+    endpoint = _AbortableEndpoint()
+    client = acp_client.AcpClient(name="busy", endpoint=endpoint)
+    client._request_methods[1] = "session/prompt"
+    client._pending[1] = asyncio.get_running_loop().create_future()
+
+    monkeypatch.setattr(acp_client, "_PROMPT_STALL_SILENCE_S", 60.0)
+    monkeypatch.setattr(acp_client, "_PROMPT_STALL_POLL_S", 0.0)
+
+    probed = []
+    monkeypatch.setattr(client, "probe", lambda timeout: (probed.append(1), True)[1])
+
+    # Fresh ``_last_frame_at`` means idle_seconds ~ 0, far below the budget.
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(client._watch_prompt_stalls(), timeout=0.05)
+
+    assert not probed, "a prompt with recent frames must not be probed"
+    assert endpoint.ended == 0
+    assert not client.closed
+
+
 class _RecordOnlyEndpoint:
     """An endpoint with no ``end_now``: only the local child's launch record."""
 

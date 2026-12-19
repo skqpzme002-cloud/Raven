@@ -55,6 +55,17 @@ _STDERR_LINES = 200
 _REFUSAL_MEMORY = 64
 _STDERR_LINE_CAP = 500
 
+# A prompt whose agent stays silent this long is probed for liveness. Silence
+# -- not wall clock -- is the signal, so a long job that keeps emitting frames
+# never trips it, while a wedged process (pipes open, nobody home) is caught
+# and aborted so its awaiting caller gets an answer instead of hanging forever.
+_PROMPT_STALL_SILENCE_S = 300.0
+# One round trip proving the silent agent still answers, before the connection
+# is aborted. A healthy agent's dispatcher answers ``initialize`` in milliseconds.
+_PROMPT_STALL_PROBE_S = 5.0
+# How often the watchdog wakes to compare silence against the budget.
+_PROMPT_STALL_POLL_S = 15.0
+
 # Line budget for both child pipes. asyncio's default is 64 KiB, which is 128x
 # smaller than the 8 MiB frame the ACP stdio protocol lets an agent
 # send: a single frame past 64 KiB made `readline` raise and took the read loop
@@ -514,6 +525,9 @@ class AcpClient:
         self._asked_grace: float | None = None
         self._reader_task: asyncio.Task | None = None
         self._stderr_task: asyncio.Task | None = None
+        # Started on the first ``session/prompt``; wakes to convict a connection
+        # that has gone silent-but-alive mid-prompt (see the _PROMPT_STALL_* tunables).
+        self._stall_watchdog: asyncio.Task | None = None
         # Answering runs off the read loop: a handler may block on a human
         # (elicitation), and awaiting it here stops every other session on this
         # connection. Requests carry their own id and are independent, so
@@ -804,7 +818,7 @@ class AcpClient:
 
     def _stop_tasks(self) -> list[asyncio.Task]:
         """Cancel the read loops and every answer in progress; the tasks, to wait out."""
-        tasks = [t for t in (self._reader_task, self._stderr_task) if t is not None]
+        tasks = [t for t in (self._reader_task, self._stderr_task, self._stall_watchdog) if t is not None]
         tasks.extend(self._answer_tasks)
         for task in tasks:
             task.cancel()
@@ -951,6 +965,8 @@ class AcpClient:
         session_id = (params or {}).get("sessionId") if isinstance(params, dict) else None
         self._request_sessions[request_id] = session_id
         self._request_methods[request_id] = method
+        if method == "session/prompt":
+            self._ensure_stall_watchdog()
         started_at = time.monotonic()
         if answered is not None:
             self._request_answered[request_id] = answered
@@ -1102,6 +1118,39 @@ class AcpClient:
         except AcpError:
             return False
         return True
+
+    def _ensure_stall_watchdog(self) -> None:
+        """Start the prompt-stall watchdog once, on the first prompt this connection carries."""
+        if self._stall_watchdog is None and not self._closed:
+            self._stall_watchdog = asyncio.create_task(self._watch_prompt_stalls())
+
+    async def _watch_prompt_stalls(self) -> None:
+        """Abort a connection whose agent goes silent-but-alive while a prompt awaits.
+
+        ``alive`` reads the process and the read loop, neither of which sees a
+        wedged worker: its pipes stay open and its reader is parked on
+        ``readline``, so the pid is live and nothing ever answers. Only silence
+        has a duration, so a prompt that has heard no frame for the whole budget
+        is proved dead with one bounded probe and, on failure, aborted -- which
+        fails the pending ``session/prompt`` so the caller ends with a real error
+        instead of hanging. A prompt that is progressing (frames arriving) never
+        trips this, whatever its wall clock.
+        """
+        while not self._closed:
+            await asyncio.sleep(_PROMPT_STALL_POLL_S)
+            if self._closed or not self.prompting or self.idle_seconds < _PROMPT_STALL_SILENCE_S:
+                continue
+            if await self.probe(_PROMPT_STALL_PROBE_S):
+                continue
+            logger.warning(
+                "acp agent {!r}: silent for {:.0f}s with a prompt awaiting an answer and it failed "
+                "a {:.0f}s probe; aborting the connection",
+                self.name,
+                self.idle_seconds,
+                _PROMPT_STALL_PROBE_S,
+            )
+            self.abort()
+            return
 
     def _mark_unsettled_prompts(self) -> None:
         """Preserve every unanswered turn before shared-transport teardown."""
