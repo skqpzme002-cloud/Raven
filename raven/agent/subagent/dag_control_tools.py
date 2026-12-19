@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextvars import ContextVar
 from typing import Any
 
@@ -28,6 +29,18 @@ from raven.agent.subagent.dag_tool import _with_notices
 from raven.contracts.tool import Tool, ToolResult
 
 _PROMPT_LINE_LIMIT = 10
+
+
+def _human_duration(ms: int) -> str:
+    """A compact, human-facing span for a live-run status line."""
+    seconds = max(0, int(ms / 1000))
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m {seconds}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes}m"
 
 
 async def _holding(tool: Any, run_id: str, node_id: str, session_key: str | None) -> str:
@@ -307,9 +320,11 @@ class CancelSubagentTool(CancelDagTool):
     @property
     def description(self) -> str:
         return (
-            "Use run_id to interrupt a DAG, or agent and instance to interrupt a live delegation. "
-            "For an instance, mode report_now requests a final reply from its existing work. "
-            "Pass call_id from a run notice to address that exact execution."
+            "Control a delegated instance or stop a DAG run. For an instance, mode status reads a live "
+            "progress snapshot without disturbing the work, interrupt stops it now, and report_now ends "
+            "it and requests a final reply. For a progress check use status, never report_now, because "
+            "report_now terminates the run. Use run_id to stop a whole DAG. Pass call_id from a run "
+            "notice to address that exact execution."
         )
 
     @property
@@ -321,7 +336,16 @@ class CancelSubagentTool(CancelDagTool):
                 "agent": {"type": "string", "description": "Agent serving the instance."},
                 "instance": {"type": "string", "description": "The instance from the delegation."},
                 "call_id": {"type": "string", "description": "Optional id of this execution from a run notice."},
-                "mode": {"type": "string", "enum": ["interrupt", "report_now"], "default": "interrupt"},
+                "mode": {
+                    "type": "string",
+                    "enum": ["status", "interrupt", "report_now"],
+                    "default": "interrupt",
+                    "description": (
+                        "status: read a live snapshot without stopping the work (for progress checks). "
+                        "interrupt: stop the execution now. report_now: finish the work and ask for a "
+                        "final reply."
+                    ),
+                },
             },
             "additionalProperties": False,
         }
@@ -353,6 +377,8 @@ class CancelSubagentTool(CancelDagTool):
             return await self._stop_dag(run_id)
 
         run = activity.live_instance(session, agent, instance) if agent and instance else None
+        if mode == "status":
+            return self._live_status(run)
         control = run.control if run is not None else None
         if control is None or (call_id is not None and control.call_id != call_id):
             return self._receipt("not_running", "No matching live delegation in this conversation.")
@@ -368,6 +394,36 @@ class CancelSubagentTool(CancelDagTool):
             "request_failed": "The request could not be delivered. Check the delegation's status.",
         }
         return self._receipt(status, messages[status])
+
+    def _live_status(self, run: Any) -> str:
+        """A live snapshot of one delegated instance, without disturbing its work.
+
+        Reads the run's own activity record (``RunActivity``) rather than going
+        through the control plane, so a progress check never ends the turn the
+        way ``report_now`` does. Returns the ``not_running`` receipt when the
+        instance is not answering a turn right now.
+        """
+        if run is None:
+            return self._receipt("not_running", "No matching live delegation in this conversation.")
+        now = int(time.time() * 1000)
+        lines = ["The selected execution is still running."]
+        if run.turn_started_at_ms:
+            lines.append(f"- running for {_human_duration(now - run.turn_started_at_ms)}")
+        if run.last_event_ms is not None:
+            idle = max(0, now - run.last_event_ms)
+            lines.append("- last activity " + ("just now" if idle < 2000 else f"{_human_duration(idle)} ago"))
+        calls = run.tool_calls
+        if calls:
+            shown = calls[-8:]
+            suffix = f" (of {len(calls)} total)" if len(calls) > len(shown) else ""
+            lines.append("- recent tool calls: " + ", ".join(shown) + suffix)
+        if run.tool_failures:
+            lines.append("- failed tool calls: " + ", ".join(run.tool_failures[-5:]))
+        if run.files:
+            lines.append(f"- files touched: {len(run.files)}")
+        if run.tokens is not None:
+            lines.append(f"- tokens used: {run.tokens}")
+        return "\n".join(lines)
 
 
 class ResolveDagNodeTool(_ControlTool):

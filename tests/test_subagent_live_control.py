@@ -36,17 +36,21 @@ async def test_a_finished_control_refuses_a_request() -> None:
 
 async def test_the_notice_offers_report_now_only_when_the_backend_supports_it() -> None:
     """The notice lists the controls a caller can use; offering report_now to a
-    lane with no reporter is a call the tool then refuses."""
+    lane with no reporter is a call the tool then refuses, while the
+    non-destructive status snapshot is offered to every controlled lane."""
 
     async def report() -> str:
         return "report_requested"
 
     plain = _control()
-    assert "report_now" not in plain.notice(90, controls=True)
+    plain_notice = plain.notice(90, controls=True)
+    assert "report_now" not in plain_notice
+    assert '"mode": "status"' in plain_notice
 
     with_report = LiveDelegation("call-2", "agent", "instance", interrupt=lambda: None, report_now=report)
     notice = with_report.notice(90, controls=True)
     assert "cancel_subagent" in notice
+    assert '"mode": "status"' in notice
     assert '"mode": "report_now"' in notice
 
 

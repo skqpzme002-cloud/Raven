@@ -84,6 +84,7 @@ class LiveDelegation:
                 + json.dumps(args)
                 + " to interrupt this execution."
             )
+            text += "\nTo read progress without stopping it, use arguments " + json.dumps({**args, "mode": "status"}) + "."
             if self.report_now is not None:
                 text += "\nTo request a final reply, use arguments " + json.dumps({**args, "mode": "report_now"}) + "."
         return text

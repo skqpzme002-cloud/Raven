@@ -178,6 +178,34 @@ async def test_cancel_subagent_scopes_instance_and_defaults_to_interrupt() -> No
     assert (await registry.execute(tool.name, args)).startswith("not_running:")
 
 
+async def test_cancel_subagent_status_reads_a_live_snapshot_without_stopping() -> None:
+    """mode=status is a progress peek, not a control request: it reads the run's
+    activity record and never asks the control plane, so the work keeps running."""
+    tool = CancelSubagentTool(loop=_Loop())
+    registry = ToolRegistry()
+    registry.register(tool)
+    args = {"agent": "Coder", "instance": "i-1", "mode": "status"}
+
+    with activity.collecting(instance=("s1", "Coder", "i-1")) as run:
+        run.turn_started_at_ms = 0
+        run.last_event_ms = 0
+        run.tool_calls = ["exec", "web_fetch"]
+        run.files = [{"path": "a.txt"}, {"path": "b.txt"}]
+        run.tokens_in = 120
+        run.tokens_out = 40
+        tool.set_context("web", "chat-1", "s1")
+
+        out = await registry.execute(tool.name, args)
+        assert out.startswith("The selected execution is still running.")
+        assert "- recent tool calls: exec, web_fetch" in out
+        assert "- files touched: 2" in out
+        assert "- tokens used: 160" in out
+
+    # Once the run's collecting block closes, the instance has no live answer.
+    tool.set_context("web", "chat-1", "s1")
+    assert (await registry.execute(tool.name, args)).startswith("not_running:")
+
+
 @pytest.mark.parametrize(
     "args",
     [

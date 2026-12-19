@@ -367,9 +367,11 @@ carry what the new agent needs.
 To stop the whole run, call `cancel_subagent` through `tool_call` with its `run_id`.
 To interrupt one live delegation, pass its `agent` and `instance` instead of a run id,
 plus the `call_id` if a notice supplied one. The default mode interrupts the execution
-and skips pending nodes that depend on its output. For an instance that supports early
-replies, `mode: "report_now"` asks it to finish with the work it already has. Wait for
-the result through the original delegation.
+and skips pending nodes that depend on its output. To check progress without disturbing
+the work, use `mode: "status"` -- it reads a live snapshot and leaves the execution
+running. For an instance that supports early replies, `mode: "report_now"` asks it to
+finish with the work it already has; never use `report_now` just to check status, because
+it terminates the run. Wait for the result through the original delegation.
 
 ## Reading the result
 
