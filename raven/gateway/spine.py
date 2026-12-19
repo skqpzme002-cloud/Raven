@@ -222,12 +222,25 @@ def _make_gateway_sink(
     # is cancelled.
     origins: dict[str, Origin | None] = {}
 
+    def _delegations_active(cid: str) -> bool:
+        """Whether a delegated sub-agent spawned by this conversation is still
+        running, and so still reads ``sources`` for its own ``ask_user``."""
+        subagents = getattr(agent_loop, "subagents", None)
+        has_active = getattr(subagents, "has_active", None)
+        return bool(cid) and has_active is not None and bool(has_active(cid))
+
     async def sink(event: TurnEvent) -> None:
         if isinstance(event, TurnStarted):
             origins[event.turn_id] = event.origin
             return
         if isinstance(event, (TurnEnded, TurnFailed)):
-            source = sources.pop(event.conversation_id, None)
+            # Peek, not pop: a delegated sub-agent spawned during this turn can
+            # outlive it and then ask the user a question, which it reads back
+            # through this same map. The entry is dropped only once nothing
+            # delegated by this conversation still holds it, so a question that
+            # arrives between turns still reaches the channel instead of being
+            # silently declined (``_deliver_question_to_channel``).
+            source = sources.get(event.conversation_id)
             origin = origins.pop(event.turn_id, None)
             people = merged.pop(event.turn_id, [])
             if isinstance(event, TurnFailed) and source is not None:
@@ -253,6 +266,8 @@ def _make_gateway_sink(
                     task = asyncio.create_task(end_channel_turn((channels or {}).get(channel_name), chat_id))
                     ending.add(task)
                     task.add_done_callback(ending.discard)
+            if not _delegations_active(event.conversation_id):
+                sources.pop(event.conversation_id, None)
             agent_loop.notify_turn_complete()
             return
         await hub.dispatch(event)

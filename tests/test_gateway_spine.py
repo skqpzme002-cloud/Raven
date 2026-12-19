@@ -512,6 +512,53 @@ async def test_a_finished_cron_turn_is_forgotten(how):
     assert len(hub.dispatched) == told_before + 1
 
 
+class _AgentWithDelegations(_ReplyAgent):
+    """A gateway agent whose sub-agent manager answers ``has_active`` for the
+    conversations it names, so the sink can tell when a turn's spawns are done."""
+
+    def __init__(self, active: set[str]) -> None:
+        super().__init__()
+        self.subagents = _DelegationIndex(active)
+
+
+class _DelegationIndex:
+    def __init__(self, active: set[str]) -> None:
+        self.active = active
+
+    def has_active(self, session_key: str) -> bool:
+        return session_key in self.active
+
+
+async def test_a_turn_with_a_running_spawn_keeps_its_source_until_the_spawn_settles():
+    """A sub-agent spawned during a turn can ask the user a question after the
+    turn ends, so the sink must not pop the conversation's source while that
+    spawn is still live; it drops the source only once the last one is gone."""
+    active = {"telegram:c7"}
+    agent = _AgentWithDelegations(active)
+    sources = {"telegram:c7": _src(chat_id="c7")}
+    sink = _make_gateway_sink(_RecordingHub(), agent, sources)
+
+    await sink(TurnStarted(origin=Origin.USER, conversation_id="telegram:c7", turn_id="t1"))
+    await sink(_finish_of("ended", "telegram:c7", "t1"))
+    assert "telegram:c7" in sources, "the source must stay while the spawn is running"
+
+    active.clear()
+    await sink(TurnStarted(origin=Origin.USER, conversation_id="telegram:c7", turn_id="t2"))
+    await sink(_finish_of("ended", "telegram:c7", "t2"))
+    assert "telegram:c7" not in sources, "the source drops once no spawn holds it"
+
+
+async def test_a_turn_without_spawns_still_pops_its_source():
+    """The ordinary path is unchanged: with no delegation index, the source is
+    popped on turn end exactly as before."""
+    sources = {"telegram:c7": _src(chat_id="c7")}
+    sink = _make_gateway_sink(_RecordingHub(), _ReplyAgent(), sources)
+
+    await sink(TurnStarted(origin=Origin.USER, conversation_id="telegram:c7", turn_id="t1"))
+    await sink(_finish_of("ended", "telegram:c7", "t1"))
+    assert "telegram:c7" not in sources
+
+
 def test_a_failed_turn_reply_reads_by_what_the_failure_was():
     """A canonical model-call failure is told as its category; a runner's own
     report is quoted, bounded; a crash, or a report with no words in it, gets
