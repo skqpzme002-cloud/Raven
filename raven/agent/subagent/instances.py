@@ -1219,7 +1219,9 @@ def reconcile_instance_rows(
             if runs is None:
                 runs = active_run_ids()
             if row.get("runId") not in runs:
-                out.append({**row, "status": "interrupted"})
+                out.append(
+                    {**row, "status": "interrupted", "reason": "its DAG run is no longer active"}
+                )
                 continue
         elif kind in ("cli", "acp") and row.get("status") in ("pending", "running"):
             # An acp row answers to the same in-flight index as a cli spawn:
@@ -1231,7 +1233,13 @@ def reconcile_instance_rows(
                     (canonical_agent_name(agent), handle) for agent, handle in live_handles(session_key)
                 }
             if (canonical_agent_name(row.get("agent", "")), row.get("handle")) not in live_by_session[session_key]:
-                out.append({**row, "status": "interrupted"})
+                out.append(
+                    {
+                        **row,
+                        "status": "interrupted",
+                        "reason": "its process ended without a terminal record",
+                    }
+                )
                 continue
         out.append(row)
     return out

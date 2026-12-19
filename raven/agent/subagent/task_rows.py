@@ -280,8 +280,10 @@ def _spawn_row(files: _NodeFiles, live: set[tuple[str, str]]) -> dict[str, Any]:
         status = "failed" if error_present else ("completed" if has_output else "running")
     agent = str(meta.get("agent") or "")
     handle = str(meta.get("handle") or "")
+    interrupted_reason = None
     if status == "running" and (agent, handle) not in live:
         status = "interrupted"
+        interrupted_reason = "its process ended without a terminal record"
 
     # `.error.md` and `.out.md` are written by the same `finish`, never both --
     # except an `aborted` run, which stops on a terminal safety decision and
@@ -308,6 +310,7 @@ def _spawn_row(files: _NodeFiles, live: set[tuple[str, str]]) -> dict[str, Any]:
         "started_at": started_at,
         "ended_at": ended_at,
         "error": error,
+        "reason": interrupted_reason,
         "tokens_in": _int_or_none(meta.get("tokens_in")),
         "tokens_out": _int_or_none(meta.get("tokens_out")),
         "tool_call_count": call_count,
