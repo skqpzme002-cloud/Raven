@@ -45,7 +45,19 @@ Kimi holds no key of its own: it inherits the host raven's model, provider and
 reasoning effort. `KIMI_STATE_ROOT` and `KIMI_ACP_HOME` (see `.env.example`)
 move where it keeps its work and its engine home.
 
-### 4. Uninstall
+### 4. Tools
+
+Two plugin tools ride the `kimi-flow` harness (`plugins/kimi-flow/`), both
+targeting the host raven it was dispatched from, never its own rendered config:
+
+- `kimi_doctor` -- runs `raven doctor` against the host: config validity,
+  routing, gateway, memory backend, tool capabilities and config findings.
+  `probe=true` adds an LLM test message; `fix=true` applies the config fixes.
+- `kimi_config` -- reads (`get`) and changes (`set` / `unset`) the host's
+  `config.json` one dotted path at a time, validated before writing; secret
+  values are never read or written through it.
+
+### 5. Uninstall
 
 Delete this folder. A discovered row disappears with it; if you ran
 `install.py` (pinned row), also remove the pinned row -- with the interpreter

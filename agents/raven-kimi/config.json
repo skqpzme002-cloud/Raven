@@ -71,6 +71,9 @@
         "user_id": "raven-kimi",
         "agent_id": "raven-kimi",
         "timeout_s": 360
+      },
+      "kimi-flow": {
+        "enabled": true
       }
     }
   }

@@ -1,0 +1,20 @@
+# kimi-flow: Kimi's harness -- Raven's own doctor and config editor as tools.
+#
+# Config slice (plugins.config["kimi-flow"]): enabled (the product gate),
+# stateRoot (reserved for the tools' own state). config_schema stays empty on
+# purpose: admission with an empty declaration is verbatim pass-through, and the
+# slice is validated by KimiFlowConfig (kimi_flow/config.py).
+
+[plugin]
+id = "kimi-flow"
+version = "0.1.0"
+display_name = "Kimi Flow"
+enabled_by_default = true
+
+[[plugin.contributes.tools]]
+name = "kimi_doctor"
+factory = "kimi_flow.tools.doctor:make_doctor"
+
+[[plugin.contributes.tools]]
+name = "kimi_config"
+factory = "kimi_flow.tools.config_tool:make_config_tool"

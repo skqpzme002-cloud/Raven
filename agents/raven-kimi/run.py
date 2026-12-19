@@ -4,10 +4,11 @@
 Kimi is Raven's own maintenance agent: it diagnoses, debugs, fixes, refines
 and configures Raven itself, in a process of its own that survives the host
 Raven being stopped or restarted. It renders this folder's config.json (host
-LLM inheritance, state root pinned, the agent's identity seeded into the
-workspace) and serves the installed raven's own ``raven acp``, so every turn
-runs through the same assembly door as the host's TUI and gateway. stdout
-belongs to the protocol; every diagnostic goes to stderr.
+LLM inheritance, the kimi-flow plugin board, state root pinned, the agent's
+identity seeded into the workspace) and serves the installed raven's own
+``raven acp``, so every turn runs through the same assembly door as the host's
+TUI and gateway. stdout belongs to the protocol; every diagnostic goes to
+stderr.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from raven.contracts.path_policy import WORKSPACE_DEFAULT_SENTINEL
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_CONFIG = HERE / "config.json"
+PLUGINS_DIR = HERE / "plugins"
+FLOW_PLUGIN_ID = "kimi-flow"
 SOUL = HERE / "soul.md"
 SOUL_RELATIVE = Path("agent_memory") / "profile" / "soul.md"
 
@@ -106,10 +109,16 @@ def render_config(source: Path) -> Path:
         workspace = render.product_acp_home(PRODUCT, override=env_value("KIMI_ACP_HOME"))
     defaults["workspace"] = str(workspace)
 
+    plugins = config.setdefault("plugins", {})
+    plugins["dirs"] = [str(PLUGINS_DIR)]
+    flow_slice = plugins.setdefault("config", {}).setdefault(FLOW_PLUGIN_ID, {})
+    flow_slice.setdefault("enabled", True)
+    flow_slice.setdefault("stateRoot", str(root / "kimi_flow"))
+
     root.mkdir(parents=True, exist_ok=True)
     seed_soul(workspace)
     render.sweep_stale_renders(root)
-    return render.write_rendered(config, root)
+    return render.write_rendered(config, root, own_plugins=(FLOW_PLUGIN_ID,))
 
 
 def main() -> int:

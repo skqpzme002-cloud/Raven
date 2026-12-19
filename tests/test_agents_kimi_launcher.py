@@ -89,6 +89,14 @@ def test_the_render_inherits_the_host_llm_and_pins_the_engine_home(grounded, tmp
     assert rendered.parent == tmp_path / "state"
 
 
+def test_the_render_boards_the_kimi_flow_plugin(grounded, tmp_path):
+    data = json.loads(grounded.render_config(RUN_PY.parent / "config.json").read_text(encoding="utf-8"))
+    assert data["plugins"]["dirs"] == [str(RUN_PY.parent / "plugins")]
+    flow = data["plugins"]["config"]["kimi-flow"]
+    assert flow["enabled"] is True
+    assert flow["stateRoot"] == str(tmp_path / "state" / "kimi_flow")
+
+
 def test_the_engine_home_is_never_inside_the_configured_host_home(grounded, tmp_path):
     from raven.agent.workdir import validate_override
 
@@ -156,6 +164,12 @@ REQUIRED_TOOLS = {
     "read_file",
     "web_fetch",
     "write_file",
+}
+
+#: Kimi's own plugin tools, boarded through plugins.dirs in the rendered config.
+KIMI_TOOLS = {
+    "kimi_doctor",
+    "kimi_config",
 }
 
 #: Tools that must never reach this face: dispatching, scheduling, media,
@@ -226,4 +240,5 @@ def test_the_visible_tool_face(grounded, tmp_path, monkeypatch):
     finally:
         rt.discard()
     assert REQUIRED_TOOLS <= visible
+    assert KIMI_TOOLS <= visible
     assert FORBIDDEN_TOOLS & visible == set()
