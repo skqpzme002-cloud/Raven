@@ -82,7 +82,7 @@ _NO_INSTALL = {"running": False, "detail": ""}
 # carries an install: a gateway is a Raven the owner runs there on its own
 # (``raven gateway``), not the node this Raven installs for agents, so a card for a
 # gateway machine says live gateway, not "install node".
-_GATEWAYS: dict[str, str] = {}
+_GATEWAYS: dict[str, str | None] = {}
 
 
 def _gateway_version(conn_id: str) -> str | None:
@@ -96,7 +96,10 @@ def _gateway_version(conn_id: str) -> str | None:
         target = remote.machine(conn_id)
     except (remote.RemoteMachineError, OSError):
         return None
-    rc, out = remote.run(target, "command -v raven >/dev/null 2>&1 && raven --version", timeout=20.0)
+    # `raven` is a uv-tool shim under ~/.local/bin on the machines Raven lands
+    # on, and ~/.local/bin is often absent from a non-login shell's PATH, so name
+    # the shim first and fall back to `raven` on PATH.
+    rc, out = remote.run(target, '"$HOME/.local/bin/raven" --version 2>/dev/null || raven --version 2>/dev/null', timeout=10.0)
     if rc != 0:
         return None
     match = re.search(r"\bv?(\d+\.\d+\.\d+)", out)
@@ -107,12 +110,21 @@ def _gateway_version(conn_id: str) -> str | None:
 
 
 async def _probe_gateway(conn_id: str) -> None:
-    """Ask the machine whether it runs a gateway, and remember the version when it does."""
-    version = await asyncio.to_thread(_gateway_version, conn_id)
-    if version:
-        _GATEWAYS[conn_id] = version
-    else:
-        _GATEWAYS.pop(conn_id, None)
+    """Ask the machine whether it runs a gateway; ``None`` remembered means it does not."""
+    _GATEWAYS[conn_id] = await asyncio.to_thread(_gateway_version, conn_id)
+
+
+async def _ensure_gateways(rows: list[dict[str, Any]]) -> None:
+    """Probe each ssh machine's gateway once, for the ones not asked yet."""
+    ids = [
+        conn_id
+        for r in rows
+        if transport_of(r) == SSH
+        for conn_id in [str(r.get("id") or "").strip()]
+        if conn_id and conn_id not in _GATEWAYS
+    ]
+    if ids:
+        await asyncio.gather(*(_probe_gateway(conn_id) for conn_id in ids))
 
 
 def _label(row: dict[str, Any]) -> str:
@@ -253,6 +265,7 @@ async def machines_list(params: dict) -> dict:
         ]
         await asyncio.gather(*(_reach(r) for r in rows))
         found = _registry()
+    await _ensure_gateways(found.rows)
     return {"rows": [_row_out(r) for r in found.rows]}
 
 
