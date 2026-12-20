@@ -12,10 +12,18 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from telegram import BotCommand, Update
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    Update,
+)
 from telegram.error import BadRequest, Forbidden, InvalidToken, NetworkError, RetryAfter, TelegramError
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -28,10 +36,17 @@ from raven.channels.contract import Capabilities, RetryDeliveryError
 from raven.channels.errors import retryable_http, transient_network
 from raven.channels.transcribe import transcribe_audio, transcription_marker
 from raven.config.paths import get_media_dir
+from raven.i18n import t
 from raven.utils.messages import split_message
 
 MAX_MESSAGE_LEN = 4000
 _ALBUM_WINDOW_S = 0.6
+_STATUS_EMOJI = {
+    "needs_you": "🙋",
+    "running": "⚙️",
+    "idle": "💤",
+    "completed": "✅",
+}
 
 
 class _TelegramRequest(HTTPXRequest):
@@ -195,13 +210,14 @@ class TelegramChannel(ChannelBase):
     name = "telegram"
     display_name = "Telegram"
 
-    BOT_COMMANDS = [
-        BotCommand("start", "Start the bot"),
-        BotCommand("new", "Start a new conversation"),
-        BotCommand("stop", "Stop the current task"),
-        BotCommand("help", "Show available commands"),
-        BotCommand("restart", "Restart the bot"),
-    ]
+    def _bot_commands(self) -> list[BotCommand]:
+        return [
+            BotCommand("start", t("Start the bot")),
+            BotCommand("new", t("Start a new conversation")),
+            BotCommand("stop", t("Stop the current task")),
+            BotCommand("help", t("Show available commands")),
+            BotCommand("restart", t("Restart the bot")),
+        ]
 
     def __init__(self, config: Any):
         super().__init__(config)
@@ -211,6 +227,7 @@ class TelegramChannel(ChannelBase):
         self._group_buffers: dict[str, dict] = {}
         self._group_tasks: dict[str, asyncio.Task] = {}
         self._thread_of: dict[tuple[str, int], int] = {}
+        self._task_refs: dict[str, dict[str, Any]] = {}
         self._bot_id: int | None = None
         self._bot_username: str | None = None
 
@@ -252,6 +269,8 @@ class TelegramChannel(ChannelBase):
         self._app.add_error_handler(self._on_error)
         self._app.add_handler(CommandHandler("start", self._on_start))
         self._app.add_handler(CommandHandler("help", self._on_help))
+        self._app.add_handler(CommandHandler("tasks", self._on_tasks))
+        self._app.add_handler(CallbackQueryHandler(self._on_callback))
         for cmd in ("new", "stop", "restart"):
             self._app.add_handler(CommandHandler(cmd, self._on_command))
         self._app.add_handler(
@@ -270,11 +289,11 @@ class TelegramChannel(ChannelBase):
         self._bot_id, self._bot_username = me.id, me.username
         logger.info("Telegram bot @{} connected", me.username)
         try:
-            await self._app.bot.set_my_commands(self.BOT_COMMANDS)
+            await self._app.bot.set_my_commands(self._bot_commands())
         except Exception as e:
             logger.warning("Failed to register bot commands: {}", e)
 
-        await self._app.updater.start_polling(allowed_updates=["message"], drop_pending_updates=True)
+        await self._app.updater.start_polling(allowed_updates=["message", "callback_query"], drop_pending_updates=True)
         await self._stop_event.wait()
 
     async def stop(self) -> None:
@@ -379,35 +398,126 @@ class TelegramChannel(ChannelBase):
 
     # ── commands ──────────────────────────────────────────────────────
 
+    _CONTROL_LABELS = (
+        ("Tasks", "tasks"),
+        ("Start a new conversation", "new"),
+        ("Stop the current task", "stop"),
+        ("Show available commands", "help"),
+        ("Restart the bot", "restart"),
+    )
+
+    def _control_keyboard(self) -> ReplyKeyboardMarkup:
+        labels = {cmd: t(label) for label, cmd in self._CONTROL_LABELS}
+        return ReplyKeyboardMarkup(
+            [
+                [KeyboardButton(labels["tasks"])],
+                [KeyboardButton(labels["new"]), KeyboardButton(labels["stop"])],
+                [KeyboardButton(labels["help"]), KeyboardButton(labels["restart"])],
+            ],
+            resize_keyboard=True,
+        )
+
+    def _label_command(self, text: str) -> str | None:
+        for label, command in self._CONTROL_LABELS:
+            if text == t(label):
+                return command
+        return None
+
+    async def _publish_command(self, message: Any, user: Any, content: str) -> None:
+        self._remember_thread(message)
+        await self.intake.publish(
+            sender_id=self._sender_id(user),
+            chat_id=str(message.chat_id),
+            content=content,
+            metadata=self._metadata(message, user),
+            session_key=self._topic_session_key(message),
+        )
+
+    def _status_label(self, status: str) -> str:
+        return t(status) if status in ("needs_you", "running", "idle", "completed") else (status or "…")
+
+    def _tasks_cards(self) -> list[dict[str, Any]]:
+        from raven.agent.task_board.overview import answer as board_answer
+        from raven.agent.task_board.overview import scan as scan_boards
+        from raven.config.loader import load_config
+        from raven.session.resolve import manager_for
+
+        sessions_dir = manager_for(None, load_config()).sessions_dir
+        sessions = scan_boards(sessions_dir)
+        return board_answer(sessions, lambda _session: {}, include_completed=False)["cards"]
+
+    def _task_text(self, card: dict[str, Any]) -> str:
+        emoji = _STATUS_EMOJI.get(card["status"], "•")
+        lines = [f"{emoji} {card.get('title') or '…'}"]
+        if card.get("summary"):
+            lines.append(card["summary"])
+        if card.get("session_title"):
+            lines.append(f"📁 {card['session_title']}")
+        return "\n".join(lines)
+
+    def _task_keyboard(self, card: dict[str, Any]) -> InlineKeyboardMarkup | None:
+        status = card["status"]
+        button = None
+        if status == "needs_you":
+            button = InlineKeyboardButton(t("Answer"), callback_data=f"answer:{card['group_id']}")
+        elif status == "running":
+            button = InlineKeyboardButton(t("Stop"), callback_data=f"stop:{card['group_id']}")
+        elif status == "idle":
+            button = InlineKeyboardButton(t("Resume"), callback_data=f"resume:{card['group_id']}")
+        return InlineKeyboardMarkup([[button]]) if button else None
+
+    async def _on_tasks(self, update: Update, _ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        if not update.message:
+            return
+        cards = await asyncio.to_thread(self._tasks_cards)
+        if not cards:
+            await update.message.reply_text(t("No tasks on the board."), reply_markup=self._control_keyboard())
+            return
+        self._task_refs = {card["group_id"]: card for card in cards}
+        for card in cards:
+            await update.message.reply_text(self._task_text(card), reply_markup=self._task_keyboard(card))
+
+    async def _on_callback(self, update: Update, _ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if not query:
+            return
+        await query.answer()
+        action, _, group_id = (query.data or "").partition(":")
+        card = self._task_refs.get(group_id)
+        title = (card or {}).get("title") or "…"
+        if action == "answer":
+            await query.message.reply_text(t("Write your answer to {title}.", title=title))
+        elif action in ("stop", "resume"):
+            await self._publish_command(query.message, query.from_user, f"/{action} {title}")
+
     async def _on_start(self, update: Update, _ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if update.message and update.effective_user:
             await update.message.reply_text(
-                f"👋 Hi {update.effective_user.first_name}! I'm raven.\n\n"
-                "Send me a message and I'll respond!\n"
-                "Type /help to see available commands."
+                t(
+                    "👋 Hi {name}! I'm raven.\n\n"
+                    "Send me a message and I'll respond!\n"
+                    "Type /help to see available commands.",
+                    name=update.effective_user.first_name,
+                ),
+                reply_markup=self._control_keyboard(),
             )
 
     async def _on_help(self, update: Update, _ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if update.message:
             await update.message.reply_text(
-                "🐦‍⬛ Raven commands:\n"
-                "/new — Start a new conversation\n"
-                "/stop — Stop the current task\n"
-                "/help — Show available commands"
+                t(
+                    "🐦‍⬛ Raven commands:\n"
+                    "/new — Start a new conversation\n"
+                    "/stop — Stop the current task\n"
+                    "/help — Show available commands"
+                ),
+                reply_markup=self._control_keyboard(),
             )
 
     async def _on_command(self, update: Update, _ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """Forward /new /stop /restart through intake for AgentLoop to handle."""
-        if not update.message or not update.effective_user:
-            return
-        self._remember_thread(update.message)
-        await self.intake.publish(
-            sender_id=self._sender_id(update.effective_user),
-            chat_id=str(update.message.chat_id),
-            content=update.message.text,
-            metadata=self._metadata(update.message, update.effective_user),
-            session_key=self._topic_session_key(update.message),
-        )
+        if update.message and update.effective_user:
+            await self._publish_command(update.message, update.effective_user, update.message.text)
 
     # ── inbound ───────────────────────────────────────────────────────
 
@@ -419,6 +529,16 @@ class TelegramChannel(ChannelBase):
         if not await self._addressed_to_bot(message):
             return
         if not self.is_allowed(self._sender_id(user)):  # reject before media download / typing
+            return
+
+        label_command = self._label_command(message.text or "")
+        if label_command:
+            if label_command == "help":
+                await self._on_help(update, _ctx)
+            elif label_command == "tasks":
+                await self._on_tasks(update, _ctx)
+            else:
+                await self._publish_command(message, user, "/" + label_command)
             return
 
         parts: list[str] = []

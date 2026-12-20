@@ -78,6 +78,7 @@ plugins:
             Browser and Human Collaboration: 浏览器与人工协作
             Knowledge Bases: 知识库与文档检索
             Long-running Work (Oncall): 长任务托管（Oncall）
+            Digital Marketing (Raven-Marketing): 数字营销（Raven-Marketing）
             Playbooks: Playbooks 使用指南
             Channels and Messaging: 渠道与消息
             Agent Integrations: Agent 集成
@@ -127,6 +128,7 @@ nav:
           - Playbooks: playbooks.md
           - Proactive Reminders and Follow-ups: proactivity.md
           - Long-running Work (Oncall): oncall.md
+          - Digital Marketing (Raven-Marketing): raven-marketing.md
       - Channels and Messaging: channels.md
       - Agent Integrations: agent-integrations.md
       - Skills, Memory and Extensions: skills-and-extensions.md

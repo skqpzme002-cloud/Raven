@@ -1,0 +1,16 @@
+{
+  "name": "Raven-Marketing",
+  "kind": "acp",
+  "description": "A full digital marketing agent that runs strategy, SEO/AEO/GEO, paid media, content, CRM and analytics for a brand, grounded in the brand's own profile and with a human in front of every live write. Use it whenever the deliverable is marketing work - a campaign plan, a brand setup, a SEO or AI-visibility audit, a content brief, a competitor analysis, a budget or an executive dashboard. IMPORTANT: hand it the user's request in the user's own words and the brand it concerns. It asks only for what the brand profile and its own defaults do not settle, and it never sends a live write (post, email, ad, CRM change) without a typed yes.",
+  "owns": "owns digital marketing: strategy, SEO/AEO/GEO, paid media, content, CRM and analytics. Do not produce marketing work yourself.",
+  "enabled": true,
+  "command": "{PYTHON} {SUBAGENT_DIR}/run.py --acp",
+  "cwd": "{SUBAGENT_DIR}",
+  "readyTimeoutMs": 180000,
+  "timeout": null,
+  "maxOutputChars": 60000,
+  "everos": {
+    "userId": "raven-marketing",
+    "agentId": "raven-marketing"
+  }
+}

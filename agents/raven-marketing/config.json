@@ -1,0 +1,90 @@
+{
+  "agents": {
+    "defaults": {
+      "contextWindowTokens": 262144,
+      "maxToolIterations": 400,
+      "llmCallTimeout": 1800,
+      "llmRetryAfterOutput": true,
+      "compaction": {
+        "enabled": true,
+        "triggerRatio": 0.8,
+        "reservedTokens": 8192,
+        "preserveRecentTokens": 52429
+      },
+      "temperature": 0.7,
+      "taskBoard": {
+        "enabled": false
+      }
+    }
+  },
+  "tools": {
+    "restrictToWorkspace": false,
+    "sandbox": {
+      "backend": "none"
+    },
+    "exec": {
+      "timeout": 600
+    },
+    "web": {
+      "search": {
+        "maxResults": 5
+      }
+    },
+    "toolSearch": {
+      "enabled": true
+    },
+    "disabledTools": [
+      "create_playbook",
+      "cron",
+      "deep_research",
+      "deliver_files",
+      "hub",
+      "load_playbook",
+      "message",
+      "plugin",
+      "raven_config",
+      "run_subagent_dag",
+      "spawn",
+      "text_to_speech",
+      "understand_media",
+      "video_generate",
+      "browser_click",
+      "browser_navigate",
+      "browser_press",
+      "browser_screenshot",
+      "browser_scroll",
+      "browser_snapshot",
+      "browser_tabs",
+      "browser_type"
+    ]
+  },
+  "memory": {
+    "backend": "everos",
+    "userId": "raven-marketing",
+    "agentId": "raven-marketing",
+    "memoryTopK": 5
+  },
+  "plugins": {
+    "config": {
+      "everos-memory": {
+        "user_id": "raven-marketing",
+        "agent_id": "raven-marketing",
+        "timeout_s": 360
+      },
+      "marketing-flow": {
+        "enabled": true,
+        "tools": {
+          "enabled": true,
+          "restrictToWorkspace": false,
+          "exec": {
+            "maxTimeout": 1800
+          }
+        },
+        "approvals": {
+          "mode": "ask",
+          "timeoutSeconds": 300
+        }
+      }
+    }
+  }
+}

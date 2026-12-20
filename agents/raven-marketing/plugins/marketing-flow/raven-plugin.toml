@@ -1,0 +1,39 @@
+# marketing-flow: Raven-Marketing's harness -- the DMP content bridge, the
+# product's own exec (env injection + script-root), and the live-write gate.
+#
+# Config slice (plugins.config["marketing-flow"]): enabled (the product gate,
+# D6), tools.enabled / tools.restrictToWorkspace / tools.exec.maxTimeout (the
+# exec replacement's knobs), approvals.mode / approvals.timeoutSeconds (the
+# live-write gate), plus the plugin-only paths the launcher injects at render
+# time: dmpRoot (the Digital Marketing Pro checkout), brandHome (CLAUDE_
+# MARKETING_HOME), publishDir (DIGITAL_MARKETING_PRO_PUBLISH_DIR).
+#
+# config_schema stays empty on purpose: admission with an empty declaration is
+# verbatim pass-through, and the slice is validated by the plugin's own
+# MarketingFlowConfig (marketing_flow/config.py).
+
+[plugin]
+id = "marketing-flow"
+version = "0.1.0"
+display_name = "Marketing Flow"
+enabled_by_default = true
+
+# exec -- the host's shell tool with the product's environment added: the DMP
+# checkout root, the brand-state home, and the publish dir, which the baseline
+# child environment deliberately withholds. A same-name registration replaces
+# the built-in; the factory declines (returns None) unless the slice enables it
+# and the host runs the shell unsandboxed, so a configured sandbox is never
+# bypassed by a same-name replacement.
+
+[[plugin.contributes.tools]]
+name = "exec"
+factory = "marketing_flow.tools.exec:make_exec"
+
+# The live-write gate: exec commands that fire a live write (connector_executor
+# --execute, approval-manager approve/create-standing) are refused unless a
+# human approved that exact command. Sits on the tool_gates seam; the verdict a
+# refusal returns replaces the call.
+
+[[plugin.contributes.tool_gates]]
+name = "marketing_live_writes"
+factory = "marketing_flow.tools.exec:make_live_write_gate"

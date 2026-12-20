@@ -1,8 +1,8 @@
 # agents/
 
 Agent definitions built on installed raven, serving over `raven acp`.
-Six shipped agents today: `raven-code`, `raven-design`, `raven-kimi`,
-`raven-oncall`, `raven-ppt`, `raven-research`. A new agent starts as
+Seven shipped agents today: `raven-code`, `raven-design`, `raven-kimi`,
+`raven-marketing`, `raven-oncall`, `raven-ppt`, `raven-research`. A new agent starts as
 `raven agents new <name>`
 -- the scaffold command that instantiates this whole shape into a fresh
 folder; `BUILDING.md` in this directory is the from-zero guide.

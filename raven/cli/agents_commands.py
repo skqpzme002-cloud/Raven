@@ -92,6 +92,7 @@ _RESERVED_AGENT_IDS = frozenset(
         "raven-code",
         "raven-design",
         "raven-kimi",
+        "raven-marketing",
         "raven-oncall",
         "raven-ppt",
         "raven-research",

@@ -397,6 +397,7 @@ DEP003 = ["raven_everos", "raven_everos_cloud", "requests", "cryptography", "pym
 [tool.ty.environment]
 extra-paths = [
     "agents/raven-code/plugins/code-flow",
+    "agents/raven-marketing/plugins/marketing-flow",
     "agents/raven-oncall/plugins/oncall-flow",
     "agents/raven-research/plugins/research-flow",
 ]
