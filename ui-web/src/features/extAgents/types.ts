@@ -272,6 +272,10 @@ export interface MachineRow {
      which a dispatch there needs. '' when none is known. */
   node_version: string
   node_current: boolean
+  /* A full gateway (`raven gateway`) the owner runs on the machine, when the
+     probe found one: its live Raven version. Absent when the machine runs no
+     gateway or was not reached since the probe ran. */
+  gateway_version?: string
   /* How this computer logs in to an ssh row: with the key whose path the
      registry carries, or with the password kept here for it. '' for a local
      row. The path and the password themselves never reach the page. */

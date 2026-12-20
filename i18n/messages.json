@@ -7203,6 +7203,16 @@
       "zh": "节点未安装",
       "ru": "Узел не установлен"
     },
+    "gui.machine.gateway_version": {
+      "en": "Gateway {v}",
+      "zh": "网关 {v}",
+      "ru": "Шлюз {v}"
+    },
+    "gui.machine.gateway_live": {
+      "en": "Gateway live",
+      "zh": "网关在线",
+      "ru": "Шлюз работает"
+    },
     "gui.machine.install": {
       "en": "Install node",
       "zh": "安装节点",

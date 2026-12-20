@@ -78,6 +78,7 @@ const LED: Record<MachineLink, string> = {
 }
 
 function LinkLed({ row }: { row: MachineRow }): JSX.Element | null {
+  if (row.gateway_version) return <span className="extAgents-led" />
   if (!LED[row.state]) return null
   return <span className={LED[row.state]} />
 }
@@ -91,6 +92,7 @@ function errorLine(said: string): string {
 }
 
 export function stateLine(row: MachineRow): string {
+  if (row.gateway_version) return t('gui.machine.gateway_live')
   if (row.state === 'connected') return t('gui.machine.state_connected', { n: String(row.agents) })
   if (row.state === 'idle') return t('gui.machine.state_idle')
   if (row.state === 'lost') return row.detail || t('gui.machine.state_lost')
@@ -102,11 +104,12 @@ const installing = (row: MachineRow, ms: MachinesState): boolean => ms.busy[row.
 
 /* A node to put there, or to update: an ssh machine whose node is not this
    Raven's code. This computer has none to install. */
-const needsNode = (row: MachineRow): boolean => row.transport === 'ssh' && !row.node_current
+const needsNode = (row: MachineRow): boolean => row.transport === 'ssh' && !row.node_current && !row.gateway_version
 
 function nodeLine(row: MachineRow, ms: MachinesState): string {
   if (installing(row, ms)) return t('gui.machine.installing')
   if (row.transport === 'local') return t('gui.machine.node_here')
+  if (row.gateway_version) return t('gui.machine.gateway_version', { v: row.gateway_version })
   if (row.node_current) return t('gui.machine.node_version', { v: row.node_version })
   if (row.node_version) return t('gui.machine.node_stale', { v: row.node_version })
   return t('gui.machine.node_none')
@@ -310,6 +313,8 @@ export function MachineSheet({ row, ms }: { row: MachineRow; ms: MachinesState }
             </>
           ) : row.transport === 'local' ? (
             t('gui.machine.node_here')
+          ) : row.gateway_version ? (
+            t('gui.machine.gateway_version', { v: row.gateway_version })
           ) : row.node_current ? (
             row.node_version
           ) : row.node_version ? (
