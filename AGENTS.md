@@ -15,6 +15,7 @@ Hard constraints only (violations get reverted / rejected). Soft suggestions and
 | 5 | [Tests](#5-tests) | `uv run pytest`; strict file-naming |
 | 6 | [Domain terms](#6-domain-terms) | Consult `CONTEXT-MAP.md` before naming; use canonical terms |
 | 7 | [Repository assets](#7-repository-assets) | No report assets, web artifacts, or large files in PRs |
+| 8 | [Versioning](#8-versioning) | One version in `pyproject.toml`; feature->minor, fix->patch; bump in its own commit |
 
 ---
 
@@ -416,6 +417,16 @@ Naming: `test_<scope>_<kind>.py`, where `<kind>` ∈:
   asset types remain prohibited. The 1 MiB limit still applies to every allowed HTML file.
 - Do not add or modify files over 1 MiB unless the maintainer explicitly approves it before the commit.
 - Run `make check-large-files` when touching docs, demos, reports, assets, or generated outputs; CI enforces the same rule on added and modified PR files.
+
+---
+
+## 8. Versioning
+
+- One source of truth: `pyproject.toml` -> `[project] version`. No hardcoded version anywhere else.
+- Bump rule: new feature / agent / user-visible capability -> minor (`0.2.10` -> `0.3.0`); bug fix only -> patch (`0.2.10` -> `0.2.11`). No major bumps while `0.x`.
+- Bump only in a dedicated commit, right before the change must reach running nodes (release / machine rollout). Header: `chore: bump version to <v>`.
+- A running node reads the version from installed metadata, not the source tree. An editable `uv tool` install (the oh-home Raven gateway) needs `uv tool install --editable <path> --reinstall` after the pull, or `raven --version` stays on the old number.
+- `CHANGELOG.md` accumulates under `## Unreleased`; do not hand-retitle it outside a real release.
 
 ---
 
