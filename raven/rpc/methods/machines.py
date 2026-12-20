@@ -77,6 +77,43 @@ _INSTALLS: dict[str, _Install] = {}
 
 _NO_INSTALL = {"running": False, "detail": ""}
 
+# machine id -> its live Raven gateway version, when the machine runs one. Filled
+# by the gateway probe on a refresh and read back by the row, the way ``_INSTALLS``
+# carries an install: a gateway is a Raven the owner runs there on its own
+# (``raven gateway``), not the node this Raven installs for agents, so a card for a
+# gateway machine says live gateway, not "install node".
+_GATEWAYS: dict[str, str] = {}
+
+
+def _gateway_version(conn_id: str) -> str | None:
+    """The Raven version when a full gateway (``raven``) runs on the machine, else None.
+
+    One cheap ssh round-trip, run off the loop: ``command -v raven`` first, then the
+    version the CLI prints. ``raven --version`` answers "Raven v0.3.0" (a logo may
+    lead), so the first ``x.y.z`` in it is the version.
+    """
+    try:
+        target = remote.machine(conn_id)
+    except (remote.RemoteMachineError, OSError):
+        return None
+    rc, out = remote.run(target, "command -v raven >/dev/null 2>&1 && raven --version", timeout=20.0)
+    if rc != 0:
+        return None
+    match = re.search(r"\bv?(\d+\.\d+\.\d+)", out)
+    if match:
+        return match.group(1)
+    line = next((s.strip() for s in out.splitlines() if s.strip()), "")
+    return line[:40] or None
+
+
+async def _probe_gateway(conn_id: str) -> None:
+    """Ask the machine whether it runs a gateway, and remember the version when it does."""
+    version = await asyncio.to_thread(_gateway_version, conn_id)
+    if version:
+        _GATEWAYS[conn_id] = version
+    else:
+        _GATEWAYS.pop(conn_id, None)
+
 
 def _label(row: dict[str, Any]) -> str:
     """How a sentence names the machine: the owner's name for it, then the id (as ``remote.Machine.label``)."""
@@ -141,6 +178,9 @@ def _row_out(row: dict[str, Any]) -> dict[str, Any]:
         out["node_version"] = version
     if transport_of(row) == SSH:
         out["auth"] = "password" if password_auth(row) else "key"
+        gateway_version = _GATEWAYS.get(conn_id)
+        if gateway_version:
+            out["gateway_version"] = gateway_version
     return out
 
 
@@ -182,8 +222,13 @@ def _record(conn_id: str, fields: dict[str, Any]) -> None:
 
 
 async def _reach(row: dict[str, Any]) -> None:
-    """Bring the link to the machine up and ask its node who it is; the pool keeps the refusal for the listing."""
+    """Bring the link to the machine up: ask its node who it is, and ask whether a gateway runs there."""
     conn_id = str(row.get("id") or "").strip()
+    await asyncio.gather(_reach_node(row, conn_id), _probe_gateway(conn_id))
+
+
+async def _reach_node(row: dict[str, Any], conn_id: str) -> None:
+    """Ask the machine's node who it is; the pool keeps the refusal for the listing."""
     try:
         hello = await get_node_pool().hello(conn_id)
     except (NodeError, remote.RemoteMachineError, OSError) as exc:

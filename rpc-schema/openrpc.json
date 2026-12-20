@@ -20049,6 +20049,10 @@
             "type": "boolean",
             "description": "Whether the node named by node_version is this Raven's own code, which a dispatch there needs; false when none is known."
           },
+          "gateway_version": {
+            "type": "string",
+            "description": "The Raven version when a full gateway (raven gateway) runs on the machine: the live one its owner runs there, not the node this Raven installs. Absent when none runs."
+          },
           "auth": {
             "type": "string",
             "enum": [

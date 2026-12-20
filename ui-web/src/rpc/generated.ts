@@ -3186,6 +3186,10 @@ export interface MachineRow {
    */
   node_current: boolean;
   /**
+   * The Raven version when a full gateway (raven gateway) runs on the machine: the live one its owner runs there, not the node this Raven installs. Absent when none runs.
+   */
+  gateway_version?: string;
+  /**
    * How this computer logs in to an ssh row: key (the path the row carries) or password (kept on this computer for Raven's own logins). Absent for a local row.
    */
   auth?: 'key' | 'password';
