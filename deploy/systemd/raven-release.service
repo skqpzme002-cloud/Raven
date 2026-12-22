@@ -1,0 +1,9 @@
+[Unit]
+Description=Raven release conveyor (deploy latest stable tag)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=lab
+ExecStart=/home/lab/raven/deploy/systemd/raven-release.sh

@@ -1,0 +1,31 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: oh-home-linux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build TUI bundle and served page
+        run: |
+          npm ci --prefix ui-tui && npm run --prefix ui-tui build
+          npm ci --prefix ui-web && npm run --prefix ui-web build && python3 ui-web/build.py
+      - name: Build wheels, sdist, plugins and constraints
+        run: |
+          uv build --wheel
+          uv build --sdist
+          for p in everos-memory everos-cloud-memory design-engine ppt-engine; do
+            uv build --wheel "plugins-dist/$p" -o dist || true
+          done
+          uv export --locked --all-extras --no-hashes --no-emit-workspace -o dist/raven-constraints.txt
+      - name: Tar the served page for deploy
+        run: tar -czf dist/ui-web-dist.tar.gz -C ui-web/dist .
+      - name: Create Forgejo release and attach assets
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: python3 scripts/forgejo_release.py --tag "${{ github.ref_name }}" --dist-dir dist

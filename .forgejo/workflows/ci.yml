@@ -1,0 +1,20 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: oh-home-linux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install deps
+        run: make install-deps
+      - name: Full gate (lint + tests + build + kernel-wheel smoke)
+        run: make ci
+      - name: Raven doctor
+        run: /home/lab/.local/bin/raven doctor
