@@ -1,90 +1,121 @@
-# План: автоматизированный конвейер выката Raven на oh-home (release cycle)
+# План: завершение конвейера выката Raven (release pipeline)
 
-## Контекст
+> Статус: фундамент (равнозначен долговременной памяти). Без временных решений: каждый
+> компонент доводится до рабочего, версионированного, проверяемого состояния.
 
-Единая копия Raven живёт на oh-home; ноутбук — удалённая машина. Нужен сквозной
-цикл: триггер → работа с кодом → Forgejo+версионирование → гейт (doctor/CI) →
-автовыкат в live → приёмка.
+## Цель и принципы
 
-**Целевой режим — полностью автоматизированный конвейер без человека в цикле.**
-Человек подключается только как эскалация: выкат не поднялся здоровым → разбор
-ситуации, или нужно менять архитектуру решений. Обычные релизы проходят сами.
+Полностью автоматический конвейер `триггер → код → Forgejo/версия → гейт → деплой →
+авто-приёмка`, человек = только эскалация. Два слоя знаний (Semantica = provenance,
+RAG Raven = content) обязательны в каждом прогоне. Код выката идёт **по тегу**.
 
-## Два слоя знаний
+## Контур agent↔agent (параллельность, без человека)
 
-- **Semantica — память решений/происхода**: `record_decision`/`query_decisions`/
-  `find_precedents`/`ask_why`, code index по Forgejo (`search_code`). Ведёт аудит
-  «кто/почему/что выкатил», каждый шаг конвейера оставляет решение.
-- **RAG Raven — память содержания**: `raven.knowledge` (базы знаний), память EverOS
-  (`everos cascade backfill`), docs-site search. Обновляется в том же такте, что и
-  деплой, иначе retrieval расходится с live.
+Требование (пользователь 2026-12-22): разработка ведётся **несколькими агентами
+параллельно**, контур — `agent ↔ agent ↔ agent ↔ …` без человека; человек только как
+эскалация. Проверено 5 агентов одновременно, потолок не лимит.
 
-## Цикл (6 стадий)
+Следствия:
 
-| Стадия | Semantica | RAG Raven |
+- **Рабочие ≠ releaser.** N «рабочих» агентов режут ветки от `main` и ведут код независимо;
+  версию и тег поднимает **один сериализованный releaser** (шаг оркестратора) — параллель
+  не коллизит по bump/тегу. Правило §8 (bump в своём коммите) остаётся, но bump делает
+  releaser, а не каждый агент.
+- **Автономный merge.** PR ревьюится и мёржится без человека: CI green → squash-merge (опц.
+  агент-ревью как вторая подпись). Обязательного human-reviewer нет.
+- **Merge-очередь.** Параллельные PR сериализуются на `main` (rebase-перед-мержем);
+  конфликт ветки → авто-rebase, при нерешаемом — сигнал агенту-владельцу, не человеку.
+- **Координация через Semantica.** Общая память/прецеденты между агентами — решения и слайсы
+  в `oh-home:`; оперативное состояние — в файле леджера.
+
+## Целевая архитектура (итог)
+
+```
+триггер (webhook тега / merge PR / timer)
+   └─ CI-гейт (Forgejo Actions на oh-home, Linux-гейты + raven doctor)
+        └─ деплой по тегу: gate → reset → reinstall → restart → усиленный probe
+             ├─ fail → автооткат → Semantica rollback → telegram-нотификация (эскалация)
+             └─ ok   → reindex (code + memory) → подтверждение UI → Semantica accept
+```
+
+Компоненты:
+
+1. **Канонический репозиторий** — home Forgejo `skqpzme002-cloud/raven` (single source of truth; с него же деплой).
+2. **Git-поток** — ветка → PR → squash-merge; PR и merge через MCP `forgejo-h`.
+3. **CI-гейт** — self-hosted Forgejo runner на oh-home; Linux-гейты блокируют деплой Linux-гейтвея; Windows-гейты — GitHub-зеркало (покрытие, не блок).
+4. **Release-артефакты** — wheel + плагины + constraints + plugin-list + `ui-web/dist` как asset Forgejo release (кончает ручной `scp`).
+5. **Деплой** — `scripts/ohhome_deploy.py` расширяется: `--require-ci`, авто `--reindex`/`--record`, web-ui из release-ассета, усиленный probe.
+6. **Оркестратор** — `raven-release.service/timer` (и опц. webhook) на oh-home; идемпотентность через леджер + no-op guard.
+7. **Леджер** — оперативное состояние (какой тег live) в версионированном файле; Semantica — только provenance.
+
+## Фазы (порядок = зависимости)
+
+### Фаза 0 — Инвентаризация machine-фактов
+Подтвердить на oh-home (неразрушающе), до прошивки:
+- путь/инвокацию code-index (`/opt/oh-home/runtime/canvas-git-code-index.py --seed --repo …`);
+- CLI памяти (`everos cascade backfill`) и его имя/путь;
+- наличие/работоспособность `oh-trace.py` (или эквивалент записи decision);
+- node/npm (для сборки page), `forgejo-runner`/`act_runner` состояние.
+**Готовность:** в `ohhome_deploy.py` нет ни одного недоподтверждённого пути.
+
+### Фаза 1 — Канонический home Forgejo + git-доступ
+- Task Scheduler `ForgejoGitForward`: `127.0.0.1:3200 → oh-home:127.0.0.1:3200` (как остальные forward'ы).
+- На ноуте `git remote add forgejo http://127.0.0.1:3200/skqpzme002-cloud/raven.git`.
+- PR-поток целиком: push `forgejo` → PR/создание ветки через `forgejo-h` → squash-merge.
+- `git-main-flow` скил без оговорки «remote не провеён»; решить судьбу `origin` (оставить как upstream-зеркало).
+**Готовность:** ветка → PR → merge проходит целиком через home Forgejo.
+
+### Фаза 2 — CI-гейт (runner + workflow + --require-ci)
+- Self-hosted runner на oh-home (systemd `forgejo-runner.service`), зарегистрирован в `skqpzme002-cloud/raven`.
+- `.forgejo/workflows/ci.yml`: порт Linux-гейтов из `ci.yml` (pre-commit diff, lint-python/imports/deps/types, unit-шарды + coverage-ratchet, page, ui-rpc, tui, bridge, core-wheel, installer-Linux) + job `raven doctor`.
+- Windows-гейты остаются на GitHub-зеркале (push в `origin` зеркалит), статус не блокирует Linux-деплой.
+- Деплой получает `--require-ci [ref]`: запрос статуса CI по Forgejo API для коммита/тега, отказ на не-зелёном.
+**Готовность:** мержить/деплоить нельзя при красном CI; прогон гейтов реальный, не «облегчённый».
+
+### Фаза 3 — Release-артефакты + web UI dist
+- `.forgejo/workflows/release.yml`: на теге собрать wheel + 4 плагина + constraints + plugin-list + **`ui-web/dist` (тарбол)** → Forgejo release (guard: тег == версия pyproject).
+- Деплой при `--target <tag>` скачивает asset `ui-web-dist.tar.gz` release и распаковывает в `ui-web/dist` перед рестартом.
+**Готовность:** смена `ui-web/src`/`i18n/messages.json` доезжает до live автоматически, ручного `scp` больше нет.
+
+### Фаза 4 — RAG-свежесть как шаг деплоя
+- `--reindex`: re-seed code index (Semantica `search_code` отдаёт новый коммит) + `everos cascade backfill`.
+- Контракт: reindex выполняется после успешного деплоя; его провал не откатывает код, но фиксируется и алертится.
+**Готовность:** `search_code`/`knowledge_search` после выката отдают актуальный коммит (проверка одним запросом).
+
+### Фаза 5 — Provenance + леджер
+- Автоматический recorder на машине (Semantica HTTP MCP или `oh-trace.py`): за деплой пишутся `slice` + `decision(accepted|rolled_back)`.
+- Оперативный леджер `~/.raven/release-state.json` (live tag, last SHA, last result) — версионируется/атомарно пишется; Semantica = provenance (по решению `release-cycle-ledger`).
+**Готовность:** `query_decisions` читает chain `request → ship → accept/rollback` без ручного MCP с ноута.
+
+### Фаза 6 — Автономный оркестратор + эскалация
+- `raven-release.service/timer` на oh-home: `ohhome_deploy.py --latest-tag --require-ci --reindex --record <slug>`; идемпотентно через леджер + no-op guard. Опц. Forgejo webhook на тег для мгновенного старта.
+- Эскалация: провал → автооткат → `decision(rollback)` → telegram-нотификация владельцу.
+**Готовность:** выкат нового тега проходит от тега до принятия без участия человека; человек получает сигнал только при провале/откате.
+
+### Фаза 7 — Health-контракт + тестируемость
+- Усилить probe: `is-active` + `NRestarts==0` + `Channels enabled: telegram` (+ `/health` 200, если endpoint есть) вместо одиночного `is-active`.
+- Юнит-тесты новой чистой логики (парс CI-статуса, чтение/запись леджера, вердикт probe, semver — уже есть); `--check`/`--self-test` для связки.
+**Готовность:** «ready to live» — исполняемый, проверяемый список, а не конвенция.
+
+### Фаза 8 — Lockstep операционки
+После каждой фазы — адаптация `raven-release-cycle`, `oh-home-vps`, `git-main-flow`, `~/.kimi-code/AGENTS.md` (правило `adapt-kimi-ops-after-infra`). Обновлять в том же PR, что и код.
+
+## Ключевые решения (рекомендации)
+
+| Развилка | Рекомендация | Почему |
 |---|---|---|
-| 1. Триггер (авто: merge тега / cron / агент) | эпизод «запрос принят» | агент скоупит задачу через knowledge/memory |
-| 2. Работа с кодом | `search_code`/`query_decisions` до grep; `OhSlice` после | knowledge_search + память во время работы |
-| 3. Forgejo + версия | re-index code; `record_decision("ship vX")` | `update_document` изменённых доков |
-| 4. Гейт (doctor/CI) | вердикт гейта как decision | RAG-freshness: индекс = коммиту |
-| 5. Автовыкат | деплой **по тегу**; провал → rollback decision | backfill/re-index после рестарта |
-| 6. Автоприёмка | auto `accepted`/`rollback` по гейтам; **эскалация** только при провале | release-нота в базу знаний |
-
-## Решения (зафиксированы в Semantica)
-
-- `oh-home:decision:release-cycle-arch` — 6-стадийный цикл, Semantica=provenance, RAG=content, `evolver/` как шаблон оркестратора.
-- `oh-home:decision:release-cycle-git-flow` — ветка → PR → squash-merge (заменяет commit-to-main, обновить скил `git-main-flow`).
-- `oh-home:decision:release-cycle-ci` — лёгкий Forgejo self-hosted runner (`make ci` + `raven doctor`), полный `ci.yml` позже.
-- `oh-home:decision:release-cycle-ready-gate` — контракт «ready to live»: CI green + doctor чист + health-probe + RAG-freshness.
-- `oh-home:decision:release-cycle-full-auto` — **приёмка автоматическая** по гейтам; человек = только эскалация (revises `release-cycle-acceptance`).
-- `oh-home:decision:release-cycle-ledger` — Semantica = provenance/аудит; оперативный state (какой тег live) — в git/файлах.
-
-## Этапы
-
-### Этап 1 — versioned deploy-by-tag + авто-выбор тега
-
-- `scripts/ohhome_deploy.py` — замена неверсионированного `raven-selfupdate.sh`:
-  `--target` (явный тег/SHA) или **`--latest-tag` (высший стабильный `v*`, без
-  prerelease)** → преддеплойный гейт (`raven doctor`) → capture good-SHA →
-  `git fetch` → `reset --hard` → editable reinstall → restart → health-probe →
-  откат на good-SHA при провале.
-- `--reindex` (code index + `everos cascade backfill`) и `--record <slug>`
-  (decision через `oh-trace.py`) — ножки RAG и Semantica.
-- `--latest-tag` делает возможным **неподконтрольный run** из cron/conveyor:
-  никто не выбирает версию руками.
-- `tests/test_ohhome_deploy.py` — `classify_ref`, `is_active_line`, `latest_release_tag`.
-
-### Этап 2 — Forgejo runner + gate-контракт
-
-- Self-hosted Forgejo Actions runner на oh-home; workflow `forgejo-ci.yml`
-  (`make ci` + `raven doctor`), статус читается гейтом перед деплоем.
-- Деплой-скрипт ждёт зелёного CI по Forgejo API (для `--latest-tag` автоматически).
-
-### Этап 3 — полностью автономный конвейер
-
-- Склеить в один автоматический триггер: merge тега/PR → CI → `ohhome_deploy.py
-  --latest-tag --reindex --record` → auto-accept/rollback → эскалация (алерт) только
-  при провале.
-- Web UI dist: деплой собирает/копирует `ui-web/dist` (гитигнор-артефакт), чтобы live
-  не отставал.
-- Обновить скилы `oh-home-vps` и `git-main-flow` под PR-поток + новый путь выката.
-
-## Верификация end-to-end
-
-- Тег `v0.3.x` проходит гейт и поднимается на oh-home без участия человека; при
-  битом health — автооткат + алерт (эскалация), а не остановка конвейера.
-- `search_code`/`knowledge_search` после деплоя отдают новый, а не старый коммит.
-- `query_decisions` показывает цепочку request → ship → accepted/rollback.
+| Доступ ноута к home Forgejo | SSH local-forward `:3200` + remote `forgejo` | единый паттерн c остальными forward'ами; PR-поток без SSH-хопов в git |
+| CI-граница | Linux-гейты на oh-home **блокируют**; Windows — GitHub-зеркало, не блок | деплоится Linux-гейтвей; честно про то, что ставится |
+| web UI dist | release-asset, деплой распаковывает | убирает ручной артефакт навсегда |
+| Леджер | файл (git/версионированный) + Semantica=provenance | Semantica без node-delete/транзакций (см. `release-cycle-ledger`) |
+| Эскалация | telegram-канал гейтвея | единственный уже работающий канал на oh-home |
 
 ## Риски
 
-- Деплой пишет в работающий телеграм-шлюз: probe-окно должно покрывать «долгий cold start».
-- Полная автономия без прогрева на реальных кейсах = риск «тихой» деградации; держать
-  `--dry-run` и журнал решений как наблюдаемость.
-- `ui-web/dist` — артефакт вне git; до этапа 3 остаётся ручной/отдельной копией.
-- Forgejo runner на oh-home делит ресурсы с gateway; держать его лёгким (этап 2).
+- Деплой пишет в работающий телеграм-гейтвей: усиленный probe + автооткат — защита; окно рестарта — как сейчас.
+- Self-hosted runner делит CPU/RAM с гейтвеем: лимитировать runner (resources cgroup/systemd), не гонять на нём Windows-джобы.
+- `ui-web/dist` как asset: тег без release (например, старый тег) → деплой должен отказываться явно, а не молча грузить пустую страницу.
 
-## Откат
+## Что уже есть (не переделывать)
 
-Всё обратимо: новый скрипт не трогает `raven-selfupdate.sh` на диске до замены;
-runner/workflow — отключаемые; решения в Semantica — только provenance.
+`scripts/ohhome_deploy.py` (deploy-by-tag/`--latest-tag`, gate `raven doctor`, no-op guard, откат), его юнит-тесты, скилы `raven-release-cycle`/`oh-home-vps`/`git-main-flow`, решения `release-cycle-*`, пилот `v0.3.2` на live.
