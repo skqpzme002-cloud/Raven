@@ -104,17 +104,29 @@ def read_port() -> int:
         return DEFAULT_PORT
 
 
-def auth_url(cli: Path) -> str:
-    """Ask the CLI for a fresh one-time URL, starting the gateway if it is down.
+def auth_url() -> str:
+    """The persistent sign-in URL of the Raven gateway on oh-home.
 
-    The CLI detaches its supervisor and prints the URL on stdout; progress and
-    errors go to stderr. A bare ``raven web`` would open a browser tab as well,
-    which is what this app exists to avoid.
+    The gateway lives on oh-home and binds its web UI to loopback there; the
+    laptop reaches it through the SSH local-forward (Task Scheduler
+    ``RavenUIForward`` -> 127.0.0.1:18792). The URL is minted by asking oh-home's
+    ``raven web --print-persistent-url`` over ssh, then rewritten to the local
+    forwarded address. No gateway is started on this computer, so there is
+    nothing to stop on close.
     """
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    ssh = os.environ.get("RAVEN_SSH", "ssh")
     proc = subprocess.run(
-        [str(cli), "web", "--print-url"],
-        cwd=str(scratch_root()),
+        [
+            ssh,
+            "-i",
+            str(Path.home() / ".ssh" / "oh-lab_ed25519"),
+            "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-J", "srv536@oh-tunnel-vps",
+            "lab@10.9.0.2",
+            "/home/lab/.local/bin/raven", "web", "--print-persistent-url",
+        ],
         capture_output=True,
         text=True,
         timeout=URL_TIMEOUT_S,
@@ -125,39 +137,51 @@ def auth_url(cli: Path) -> str:
     for line in reversed(proc.stdout.splitlines()):
         line = line.strip()
         if line.startswith("http://") and "/auth#" in line:
-            return line
+            return "http://127.0.0.1:18792" + line.split(":18792", 1)[1]
     detail = (proc.stderr or proc.stdout or "").strip().splitlines()
-    raise RuntimeError(detail[-1] if detail else f"raven web --print-url exited {proc.returncode}")
+    raise RuntimeError(detail[-1] if detail else "could not read the persistent URL from oh-home")
 
 
-def stop_gateway(cli: Path) -> None:
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        subprocess.run(
-            [str(cli), "web", "--stop"],
-            cwd=str(scratch_root()),
-            capture_output=True,
-            timeout=60,
-            creationflags=flags,
-        )
-    except Exception:  # noqa: BLE001 - stopping is best effort on the way out
-        pass
+def stop_gateway() -> None:
+    """No-op: the gateway runs on oh-home and outlives this window by design."""
 
 
 _GEOM_LOCK = threading.Lock()
 
 
 def load_window_state() -> dict:
-    """The saved window geometry, or nothing on a first run (which means maximize)."""
+    """The saved window geometry, or nothing on a first run (which means maximize).
+
+    A geometry whose origin sits off the virtual screen (a window that was
+    restored while the monitor it lived on was gone, or the pre-show sentinel a
+    WinForms form reports) is discarded, so the window reopens maximized instead
+    of stranded off-screen.
+    """
     import json
 
     try:
         raw = json.loads(window_state_file().read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return raw
     except Exception:  # noqa: BLE001 - a missing or torn file just means default
         return {}
-    return {}
+    if not isinstance(raw, dict):
+        return {}
+    x, y = raw.get("x"), raw.get("y")
+    if isinstance(x, int) and isinstance(y, int) and not on_screen(x, y):
+        return {"maximized": True}
+    return raw
+
+
+def on_screen(x: int, y: int) -> bool:
+    """Whether an origin falls inside the virtual screen (all monitors as one)."""
+    try:
+        user32 = ctypes.windll.user32
+        left = user32.GetSystemMetrics(76)   # SM_XVIRTUALSCREEN
+        top = user32.GetSystemMetrics(77)    # SM_YVIRTUALSCREEN
+        width = user32.GetSystemMetrics(78)  # SM_CXVIRTUALSCREEN
+        height = user32.GetSystemMetrics(79)  # SM_CYVIRTUALSCREEN
+    except Exception:  # noqa: BLE001 - no metrics means no validation, keep the value
+        return True
+    return left <= x < left + width and top <= y < top + height
 
 
 def save_window_state(state: dict) -> None:
@@ -249,12 +273,17 @@ def run_window(url: str, stop_on_close) -> None:
 
     def _read_geom():
         try:
-            return {
+            g = {
                 "x": window.x,
                 "y": window.y,
                 "width": window.width,
                 "height": window.height,
             }
+            # A pre-show WinForms window reports a sentinel far off the virtual
+            # screen; never persist that, or the next launch reopens stranded.
+            if not on_screen(g["x"], g["y"]):
+                return None
+            return g
         except Exception:  # noqa: BLE001 - before shown there is nothing to read
             return None
 
@@ -309,28 +338,19 @@ def main() -> int:
         focus_existing()
         return 0
 
-    cli = find_cli()
-    if cli is None:
-        message("raven CLI not found. Install Raven, or put its launcher on PATH.")
-        return 1
-
-    port = read_port()
-    owned = not gateway_up(port)
     try:
-        url = auth_url(cli)
+        url = auth_url()
     except Exception as exc:  # noqa: BLE001 - reported to the reader, not swallowed
-        message(f"Raven could not be started.\n\n{exc}")
+        message(f"Raven could not be reached on oh-home.\n\n{exc}")
         return 1
 
     def on_close() -> None:
-        if owned:
-            stop_gateway(cli)
+        # The gateway runs on oh-home and keeps running; nothing to stop here.
+        pass
 
     try:
         run_window(url, on_close)
-    except Exception as exc:  # noqa: BLE001 - the gateway would outlive a failed window
-        if owned:
-            stop_gateway(cli)
+    except Exception as exc:  # noqa: BLE001 - the window is the only thing that fails here
         message(f"Raven window could not be opened.\n\n{exc}")
         return 1
     return 0
