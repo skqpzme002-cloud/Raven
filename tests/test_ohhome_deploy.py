@@ -65,3 +65,25 @@ def test_latest_release_tag_ignores_prerelease_and_noise() -> None:
 
 def test_latest_release_tag_gives_none_when_nothing_is_stable() -> None:
     assert latest_release_tag(["v1.2.3-rc1", "v2.0.0-beta.2"]) is None
+
+
+def test_run_works_without_an_explicit_cwd(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: restart() runs a system-wide command (sudo systemctl ...) with
+    # no git checkout to run it in; _run must accept a missing cwd rather than
+    # requiring one for every step.
+    import subprocess as sp
+
+    from scripts.ohhome_deploy import _run
+
+    captured: list[dict] = []
+
+    class _Result:
+        returncode = 0
+
+    def fake_run(argv, *, cwd=None, **_):
+        captured.append({"argv": argv, "cwd": cwd})
+        return _Result()
+
+    monkeypatch.setattr(sp, "run", fake_run)
+    _run(["echo", "x"])
+    assert captured == [{"argv": ["echo", "x"], "cwd": None}]

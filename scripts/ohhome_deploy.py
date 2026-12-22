@@ -90,7 +90,7 @@ def latest_release_tag(tags: Sequence[str]) -> str | None:
     return best_tag
 
 
-def _run(argv: Sequence[str], *, cwd: Path, check: bool = True) -> int:
+def _run(argv: Sequence[str], *, cwd: Path | None = None, check: bool = True) -> int:
     print(f"  $ {' '.join(argv)}", flush=True)
     result = subprocess.run(argv, cwd=cwd)  # noqa: S603 - argv is built here, not from input
     if check and result.returncode != 0:
