@@ -3,8 +3,9 @@
 The versioned replacement for the un-versioned ``raven-selfupdate.sh``: deploy a
 specific tag or SHA, or the highest stable tag (``--latest-tag``) so a cron or
 conveyor can run it unattended, with a pre-deploy gate, a post-restart health
-probe, rollback to the previous good commit on failure, and optional RAG re-index
-plus a Semantica decision record.
+probe (active AND zero restarts), rollback to the previous good commit on
+failure, a versioned operational ledger, and optional RAG re-index plus a
+Semantica decision record.
 
 The gateway runs from an editable checkout, so a deploy is ``git reset --hard`` +
 ``uv tool install --editable ... --reinstall`` + a service restart, not a wheel
@@ -24,12 +25,17 @@ Exit codes: 0 deployed and healthy (or dry-run), 1 anything else.
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 
 # oh-home defaults; override with flags for another editable checkout.
@@ -38,9 +44,13 @@ DEFAULT_SHIM = "/home/lab/.local/bin/raven"
 DEFAULT_EXTRAS = "channel-telegram,dev"
 DEFAULT_SERVICE = "raven.service"
 DEFAULT_PROBE_SECONDS = 30
-DEFAULT_REINDEX_SCRIPT = "/opt/oh-home/runtime/canvas-git-code-index.py"
+DEFAULT_CODE_INDEX_SCRIPT = "/opt/oh-home/runtime/canvas-git-code-index.py"
 DEFAULT_REINDEX_REPO = "skqpzme002-cloud/raven"
 DEFAULT_RECORD_SHIM = "/opt/openhands-custom/harness/oh-trace.py"
+# The everos entry point is a dependency of the raven uv tool, so it lands in the
+# tool's own bin dir, not in ~/.local/bin (which holds only the raven shim).
+DEFAULT_EVEROS_BIN = "/home/lab/.local/share/uv/tools/raven/bin/everos"
+DEFAULT_STATE_FILE = "~/.raven/release-state.json"
 
 _TAG_RE = re.compile(r"^v[0-9][0-9A-Za-z.-]*$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -65,8 +75,42 @@ def classify_ref(target: str) -> str:
 
 
 def is_active_line(line: str) -> bool:
-    """The single ``systemctl is-active`` answer that counts as healthy."""
+    """The single ``systemctl is-active`` answer that counts as active."""
     return line.strip() == "active"
+
+
+def nrestarts_zero(line: str) -> bool:
+    """Whether ``systemctl show -p NRestarts`` reports zero restarts.
+
+    A nonzero count means the service crash-looped under systemd, which is the
+    exact failure a bare ``is-active`` misses because systemd keeps re-forking it.
+    """
+    stripped = line.strip()
+    if not stripped.startswith("NRestarts="):
+        return False
+    try:
+        return int(stripped.split("=", 1)[1].strip()) == 0
+    except ValueError:
+        return False
+
+
+def health_ok(active_line: str, nrestarts_line: str) -> bool:
+    """The deploy's health contract: active AND no crash loop."""
+    return is_active_line(active_line) and nrestarts_zero(nrestarts_line)
+
+
+def ci_status_url(forgejo_url: str, repo_name: str, sha: str) -> str:
+    """The combined-commit-status endpoint that answers for ``sha``."""
+    return f"{forgejo_url.rstrip('/')}/api/v1/repos/{repo_name}/commits/{sha}/status"
+
+
+def ci_green(text: str) -> bool:
+    """Whether a Forgejo combined-status payload answers ``success``."""
+    try:
+        payload = json.loads(text)
+        return isinstance(payload, dict) and payload.get("state") == "success"
+    except ValueError:
+        return False
 
 
 def latest_release_tag(tags: Sequence[str]) -> str | None:
@@ -88,6 +132,28 @@ def latest_release_tag(tags: Sequence[str]) -> str | None:
         if best is None or parsed > best:
             best, best_tag = parsed, stripped
     return best_tag
+
+
+def state_path(raw: str) -> Path:
+    """The ledger file, ``~`` expanded."""
+    return Path(raw).expanduser()
+
+
+def load_state(path: Path) -> dict:
+    """The last deploy result on disk, or ``{}`` for a missing or torn file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(path: Path, state: dict) -> None:
+    """Atomically record the latest deploy result for the next unattended run."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _run(argv: Sequence[str], *, cwd: Path | None = None, check: bool = True) -> int:
@@ -138,6 +204,18 @@ def resolve_sha(repo: Path, target: str) -> str:
     return result.stdout.strip()
 
 
+def fetch_ci_status(forgejo_url: str, repo_name: str, sha: str) -> str:
+    """The combined status body for ``sha``, or raise if the call cannot be made."""
+    url = ci_status_url(forgejo_url, repo_name, sha)
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            return response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        raise DeployError(f"CI status lookup failed for {sha}: HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise DeployError(f"CI status lookup failed for {sha}: {exc.reason}") from exc
+
+
 def reset_to(repo: Path, sha: str) -> None:
     _run(["git", "reset", "--hard", sha], cwd=repo)
 
@@ -160,32 +238,38 @@ def restart(service: str) -> None:
 
 
 def probe(service: str, seconds: int) -> bool:
-    """Poll ``systemctl is-active`` until healthy or the budget runs out."""
+    """Poll the health contract (active + zero restarts) until satisfied or timeout."""
     deadline = time.monotonic() + seconds
+    systemctl = shutil.which("systemctl") or "systemctl"
     while time.monotonic() < deadline:
-        systemctl = shutil.which("systemctl") or "systemctl"
-        result = subprocess.run(  # noqa: S607 - resolved above
+        active = subprocess.run(  # noqa: S607 - resolved above
             [systemctl, "is-active", service], capture_output=True, text=True
         )
-        if is_active_line(result.stdout):
+        restarts = subprocess.run(  # noqa: S607 - resolved above
+            [systemctl, "show", "-p", "NRestarts", service], capture_output=True, text=True
+        )
+        if health_ok(active.stdout, restarts.stdout):
             return True
         time.sleep(1)
     return False
 
 
-def reindex(repo: Path, script: str, repo_name: str) -> None:
+def reindex(repo: Path, code_index_script: str, repo_name: str, everos_bin: str) -> None:
     """Re-seed the code index (strict) and backfill memory (best-effort)."""
-    _run(["python3", script, "--seed", "--repo", repo_name], cwd=repo)
+    _run(["python3", code_index_script, "--seed", "--repo", repo_name], cwd=repo)
     try:
-        _run(["everos", "cascade", "backfill"], cwd=repo)
+        _run([everos_bin, "cascade", "backfill"], cwd=repo)
     except DeployError as exc:
         print(f"  note: memory backfill did not run: {exc}", flush=True)
 
 
-def record(slug: str, text: str, shim: str, repo: Path) -> None:
-    """Write a Semantica decision through the harness tracer, best-effort."""
+def record(slug: str, summary: str, sha: str, shim: str, repo_name: str, repo: Path, *, decision: str | None = None) -> None:
+    """Write the acceptance/rollback slice into Semantica via the harness tracer, best-effort."""
+    argv = ["python3", shim, "--slug", slug, "--repo", repo_name, "--sha", sha, "--summary", summary]
+    if decision:
+        argv += ["--decision", decision]
     try:
-        _run(["python3", shim, "--slug", slug, "--decision", text], cwd=repo)
+        _run(argv, cwd=repo)
     except DeployError as exc:
         print(f"  note: decision not recorded: {exc}", flush=True)
 
@@ -201,9 +285,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--extras", default=DEFAULT_EXTRAS, help=f"Extras for the reinstall (default {DEFAULT_EXTRAS}).")
     parser.add_argument("--service", default=DEFAULT_SERVICE, help=f"systemd unit to restart (default {DEFAULT_SERVICE}).")
     parser.add_argument("--probe-seconds", type=int, default=DEFAULT_PROBE_SECONDS, help="Health probe budget in seconds.")
+    parser.add_argument("--state-file", default=DEFAULT_STATE_FILE, help=f"Operational ledger (default {DEFAULT_STATE_FILE}).")
     parser.add_argument("--no-gate", action="store_true", help="Skip the pre-deploy `raven doctor` gate.")
     parser.add_argument("--reindex", action="store_true", help="Re-seed the code index and backfill memory after a success.")
-    parser.add_argument("--record", metavar="SLUG", help="Record the acceptance/rollback decision under this slug.")
+    parser.add_argument("--code-index-script", default=DEFAULT_CODE_INDEX_SCRIPT, help="RAG code-index re-seed entry point.")
+    parser.add_argument("--everos-bin", default=DEFAULT_EVEROS_BIN, help="EverOS backfill entry point.")
+    parser.add_argument("--record", metavar="SLUG", help="Record the acceptance/rollback slice under this slug.")
+    parser.add_argument("--require-ci", action="store_true", help="Refuse to deploy unless Forgejo CI is green for the target commit.")
+    parser.add_argument("--forgejo-url", default="http://127.0.0.1:3200", help="Forgejo HTTP base for the CI-status check.")
     parser.add_argument("--dry-run", action="store_true", help="Print the step plan, touch nothing.")
     args = parser.parse_args(argv)
 
@@ -214,6 +303,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     repo = Path(args.repo_dir)
     uv = Path(args.shim).parent / "uv"
+    ledger = state_path(args.state_file)
     label = "the latest stable v* tag" if args.latest_tag else f"{args.target!r} (reads as {classify_ref(args.target)})"
 
     if args.dry_run:
@@ -225,13 +315,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("  4. resolve target SHA; git reset --hard <sha>")
         print(f"  5. {uv} tool install --editable {repo}[{args.extras}] --reinstall")
         print(f"  6. sudo systemctl restart {args.service}")
-        print(f"  7. probe {args.service} for {args.probe_seconds}s; rollback on failure")
+        if args.require_ci:
+            print(f"  4b. CI gate: require green for <sha> via {args.forgejo_url}")
+        print(f"  7. probe {args.service} (active + NRestarts==0) for {args.probe_seconds}s; rollback on failure")
+        print(f"  8. ledger: {ledger}")
         if args.reindex:
-            print("  8. reindex code + memory")
+            print("  9. reindex code + memory")
         if args.record:
-            print(f"  9. record decision {args.record}")
+            print(f" 10. record slice {args.record}")
         return 0
 
+    now = lambda: datetime.now(timezone.utc).isoformat()  # noqa: E731 - tiny local helper
     try:
         if not args.no_gate:
             print("Gate: raven doctor", flush=True)
@@ -252,6 +346,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if good == sha:
             print(f"Already at {sha}; nothing to deploy.", flush=True)
             return 0
+        if args.require_ci:
+            print(f"Checking CI for {sha}...", flush=True)
+            if not ci_green(fetch_ci_status(args.forgejo_url, DEFAULT_REINDEX_REPO, sha)):
+                raise DeployError(f"CI is not green for {sha}; refusing to deploy")
         print(f"Deploying {target} ({sha})...", flush=True)
 
         reset_to(repo, sha)
@@ -264,17 +362,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             reset_to(repo, good)
             reinstall(repo, uv, args.extras)
             restart(args.service)
-            print(f"Rolled back to {good}.", flush=True)
+            write_state(ledger, {"tag": target, "sha": good, "result": "rolled_back", "at": now()})
             if args.record:
-                record(args.record, f"rollback to {good}", DEFAULT_RECORD_SHIM, repo)
+                record(args.record, f"rolled back to {good}", good, DEFAULT_RECORD_SHIM, DEFAULT_REINDEX_REPO, repo, decision=f"rollback from {sha} to {good}")
+            print(f"Rolled back to {good}.", flush=True)
             return 1
 
         print("Deploy is healthy.", flush=True)
+        write_state(ledger, {"tag": target, "sha": sha, "result": "accepted", "at": now()})
         if args.reindex:
             print("Re-indexing code and memory...", flush=True)
-            reindex(repo, DEFAULT_REINDEX_SCRIPT, DEFAULT_REINDEX_REPO)
+            reindex(repo, args.code_index_script, DEFAULT_REINDEX_REPO, args.everos_bin)
         if args.record:
-            record(args.record, f"accepted {sha}", DEFAULT_RECORD_SHIM, repo)
+            record(args.record, f"accepted {sha}", sha, DEFAULT_RECORD_SHIM, DEFAULT_REINDEX_REPO, repo, decision=f"accepted {sha}")
     except DeployError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
