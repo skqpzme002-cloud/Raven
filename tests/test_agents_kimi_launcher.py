@@ -194,9 +194,7 @@ FORBIDDEN_TOOLS = {
 
 
 def test_the_disabled_list_covers_the_forbidden_and_spares_the_core(grounded):
-    disabled = set(
-        json.loads((RUN_PY.parent / "config.json").read_text(encoding="utf-8"))["tools"]["disabledTools"]
-    )
+    disabled = set(json.loads((RUN_PY.parent / "config.json").read_text(encoding="utf-8"))["tools"]["disabledTools"])
     assert FORBIDDEN_TOOLS <= disabled
     assert REQUIRED_TOOLS & disabled == set()
 
@@ -212,7 +210,17 @@ def test_the_visible_tool_face(grounded, tmp_path, monkeypatch):
         def __init__(self) -> None:
             super().__init__(api_key="test")
 
-        async def chat(self, messages, tools=None, model=None, max_tokens=4096, temperature=0.7, reasoning_effort=None, tool_choice=None, **kwargs):
+        async def chat(
+            self,
+            messages,
+            tools=None,
+            model=None,
+            max_tokens=4096,
+            temperature=0.7,
+            reasoning_effort=None,
+            tool_choice=None,
+            **kwargs,
+        ):
             return LLMResponse(content="", tool_calls=[])
 
         def get_default_model(self):

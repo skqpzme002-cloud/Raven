@@ -48,10 +48,16 @@ def create_release(forgejo_url: str, repo_name: str, token: str, tag: str, body:
     payload = json.dumps({"tag_name": tag, "name": f"Raven {tag}", "body": body, "prerelease": prerelease})
     out = _curl(
         [
-            "curl", "-sS", "-X", "POST",
-            "-H", f"Authorization: token {token}",
-            "-H", "Content-Type: application/json",
-            "-d", payload,
+            "curl",
+            "-sS",
+            "-X",
+            "POST",
+            "-H",
+            f"Authorization: token {token}",
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            payload,
             release_api_url(forgejo_url, repo_name),
         ]
     )
@@ -64,9 +70,14 @@ def create_release(forgejo_url: str, repo_name: str, token: str, tag: str, body:
 def upload_asset(forgejo_url: str, repo_name: str, token: str, release_id: str, path: Path) -> None:
     _curl(
         [
-            "curl", "-sS", "-X", "POST",
-            "-H", f"Authorization: token {token}",
-            "-F", f"attachment=@{path}",
+            "curl",
+            "-sS",
+            "-X",
+            "POST",
+            "-H",
+            f"Authorization: token {token}",
+            "-F",
+            f"attachment=@{path}",
             f"{asset_api_url(forgejo_url, repo_name, release_id)}?name={path.name}",
         ]
     )
@@ -94,9 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        release_id = create_release(
-            args.forgejo_url, args.repo, token, args.tag, args.body, prerelease=args.prerelease
-        )
+        release_id = create_release(args.forgejo_url, args.repo, token, args.tag, args.body, prerelease=args.prerelease)
     except (ReleaseError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

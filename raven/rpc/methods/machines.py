@@ -99,7 +99,9 @@ def _gateway_version(conn_id: str) -> str | None:
     # `raven` is a uv-tool shim under ~/.local/bin on the machines Raven lands
     # on, and ~/.local/bin is often absent from a non-login shell's PATH, so name
     # the shim first and fall back to `raven` on PATH.
-    rc, out = remote.run(target, '"$HOME/.local/bin/raven" --version 2>/dev/null || raven --version 2>/dev/null', timeout=10.0)
+    rc, out = remote.run(
+        target, '"$HOME/.local/bin/raven" --version 2>/dev/null || raven --version 2>/dev/null', timeout=10.0
+    )
     if rc != 0:
         return None
     match = re.search(r"\bv?(\d+\.\d+\.\d+)", out)

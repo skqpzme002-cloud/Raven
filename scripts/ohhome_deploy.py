@@ -263,7 +263,9 @@ def reindex(repo: Path, code_index_script: str, repo_name: str, everos_bin: str)
         print(f"  note: memory backfill did not run: {exc}", flush=True)
 
 
-def record(slug: str, summary: str, sha: str, shim: str, repo_name: str, repo: Path, *, decision: str | None = None) -> None:
+def record(
+    slug: str, summary: str, sha: str, shim: str, repo_name: str, repo: Path, *, decision: str | None = None
+) -> None:
     """Write the acceptance/rollback slice into Semantica via the harness tracer, best-effort."""
     argv = ["python3", shim, "--slug", slug, "--repo", repo_name, "--sha", sha, "--summary", summary]
     if decision:
@@ -279,20 +281,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Deploy a tagged Raven checkout to the oh-home gateway (editable install)."
     )
     parser.add_argument("--target", default=None, help="Tag or SHA to deploy (e.g. v0.3.0).")
-    parser.add_argument("--latest-tag", action="store_true", help="Deploy the highest stable v* tag; no version is picked by hand.")
+    parser.add_argument(
+        "--latest-tag", action="store_true", help="Deploy the highest stable v* tag; no version is picked by hand."
+    )
     parser.add_argument("--repo-dir", default=DEFAULT_REPO, help=f"Editable checkout (default {DEFAULT_REPO}).")
     parser.add_argument("--shim", default=DEFAULT_SHIM, help=f"Raven shim; uv is its sibling (default {DEFAULT_SHIM}).")
-    parser.add_argument("--extras", default=DEFAULT_EXTRAS, help=f"Extras for the reinstall (default {DEFAULT_EXTRAS}).")
-    parser.add_argument("--service", default=DEFAULT_SERVICE, help=f"systemd unit to restart (default {DEFAULT_SERVICE}).")
-    parser.add_argument("--probe-seconds", type=int, default=DEFAULT_PROBE_SECONDS, help="Health probe budget in seconds.")
-    parser.add_argument("--state-file", default=DEFAULT_STATE_FILE, help=f"Operational ledger (default {DEFAULT_STATE_FILE}).")
+    parser.add_argument(
+        "--extras", default=DEFAULT_EXTRAS, help=f"Extras for the reinstall (default {DEFAULT_EXTRAS})."
+    )
+    parser.add_argument(
+        "--service", default=DEFAULT_SERVICE, help=f"systemd unit to restart (default {DEFAULT_SERVICE})."
+    )
+    parser.add_argument(
+        "--probe-seconds", type=int, default=DEFAULT_PROBE_SECONDS, help="Health probe budget in seconds."
+    )
+    parser.add_argument(
+        "--state-file", default=DEFAULT_STATE_FILE, help=f"Operational ledger (default {DEFAULT_STATE_FILE})."
+    )
     parser.add_argument("--no-gate", action="store_true", help="Skip the pre-deploy `raven doctor` gate.")
-    parser.add_argument("--reindex", action="store_true", help="Re-seed the code index and backfill memory after a success.")
-    parser.add_argument("--code-index-script", default=DEFAULT_CODE_INDEX_SCRIPT, help="RAG code-index re-seed entry point.")
+    parser.add_argument(
+        "--reindex", action="store_true", help="Re-seed the code index and backfill memory after a success."
+    )
+    parser.add_argument(
+        "--code-index-script", default=DEFAULT_CODE_INDEX_SCRIPT, help="RAG code-index re-seed entry point."
+    )
     parser.add_argument("--everos-bin", default=DEFAULT_EVEROS_BIN, help="EverOS backfill entry point.")
     parser.add_argument("--record", metavar="SLUG", help="Record the acceptance/rollback slice under this slug.")
-    parser.add_argument("--require-ci", action="store_true", help="Refuse to deploy unless Forgejo CI is green for the target commit.")
-    parser.add_argument("--forgejo-url", default="http://127.0.0.1:3200", help="Forgejo HTTP base for the CI-status check.")
+    parser.add_argument(
+        "--require-ci", action="store_true", help="Refuse to deploy unless Forgejo CI is green for the target commit."
+    )
+    parser.add_argument(
+        "--forgejo-url", default="http://127.0.0.1:3200", help="Forgejo HTTP base for the CI-status check."
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print the step plan, touch nothing.")
     args = parser.parse_args(argv)
 
@@ -364,7 +384,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             restart(args.service)
             write_state(ledger, {"tag": target, "sha": good, "result": "rolled_back", "at": now()})
             if args.record:
-                record(args.record, f"rolled back to {good}", good, DEFAULT_RECORD_SHIM, DEFAULT_REINDEX_REPO, repo, decision=f"rollback from {sha} to {good}")
+                record(
+                    args.record,
+                    f"rolled back to {good}",
+                    good,
+                    DEFAULT_RECORD_SHIM,
+                    DEFAULT_REINDEX_REPO,
+                    repo,
+                    decision=f"rollback from {sha} to {good}",
+                )
             print(f"Rolled back to {good}.", flush=True)
             return 1
 
@@ -374,7 +402,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("Re-indexing code and memory...", flush=True)
             reindex(repo, args.code_index_script, DEFAULT_REINDEX_REPO, args.everos_bin)
         if args.record:
-            record(args.record, f"accepted {sha}", sha, DEFAULT_RECORD_SHIM, DEFAULT_REINDEX_REPO, repo, decision=f"accepted {sha}")
+            record(
+                args.record,
+                f"accepted {sha}",
+                sha,
+                DEFAULT_RECORD_SHIM,
+                DEFAULT_REINDEX_REPO,
+                repo,
+                decision=f"accepted {sha}",
+            )
     except DeployError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

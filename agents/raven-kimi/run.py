@@ -90,9 +90,7 @@ def render_config(source: Path) -> Path:
     if not taken:
         explain = getattr(render, "inherit_refusal", None)
         reason = f" ({explain(config, host)})" if explain else ""
-        raise SystemExit(
-            f"error: configure a model provider in the host Raven settings before starting Kimi{reason}"
-        )
+        raise SystemExit(f"error: configure a model provider in the host Raven settings before starting Kimi{reason}")
     log(f"[run] llm: inherited from the host ({taken})")
 
     root = state_root()
