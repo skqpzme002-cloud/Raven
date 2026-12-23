@@ -82,12 +82,13 @@ class DoctorTool(Tool):
             return "kimi_doctor timed out running raven doctor."
         out = (proc.stdout or "").strip()
         err = (proc.stderr or "").strip()
-        parts = [p for p in (out, f"stderr:\n{err}" if err else "") if p]
+        parts: list[str] = [p for p in (out, f"stderr:\n{err}" if err else "") if p]
         if not parts:
             return f"raven doctor exited {proc.returncode} with no output."
         if proc.returncode not in (0, 1, 2):
             parts.append(f"(raven doctor exited {proc.returncode})")
-        return str.join("\n", parts)
+        sep: str = "\n"
+        return sep.join(parts)
 
 
 def make_doctor(ctx: "PluginContext") -> Tool | None:
