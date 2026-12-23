@@ -87,7 +87,7 @@ class DoctorTool(Tool):
             return f"raven doctor exited {proc.returncode} with no output."
         if proc.returncode not in (0, 1, 2):
             parts.append(f"(raven doctor exited {proc.returncode})")
-        return "\n".join(parts)
+        return str.join("\n", parts)
 
 
 def make_doctor(ctx: "PluginContext") -> Tool | None:
